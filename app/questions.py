@@ -4,6 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 
 SERIES_GAP = 3.0
+SPOKEN_LIMIT = 120
 FOLLOW_UP_GAP = 8.0
 FOLLOW_UP = re.compile(r"^(?:а|и|тогда|почему|зачем|например|в ч[её]м (?:его|е[её]|их|минус|плюс)|"
                        r"как (?:это|его|е[её]|их)|что (?:если|тогда)|можно (?:пример|подробнее))\b", re.I)
@@ -114,6 +115,8 @@ class Dialogue:
     """Separate the current question series from older background information."""
     def __init__(self):
         self.turns = deque(maxlen=4)
+        self.spoken = deque(maxlen=SPOKEN_LIMIT)
+        self.spoken_count = 0
         self.last = None
         self.series = None
 
@@ -121,6 +124,15 @@ class Dialogue:
         self.turns.clear()
         self.last = None
         self.series = None
+
+    def replace_spoken(self, words, edited_at):
+        # A microphone turn may have finished while the profile dialog was open.
+        arrived = self.spoken_count - edited_at
+        recent = list(self.spoken)[-arrived:] if arrived else []
+        self.clear()
+        self.spoken.clear()
+        self.spoken.extend(words)
+        self.spoken.extend(recent)
 
     def expire(self, now):
         while self.turns and now - self.turns[0][0] >= 80:
@@ -148,6 +160,8 @@ class Dialogue:
         if microphone:
             # Even a one-word answer can resolve the next question. Never classify it.
             self.series = self.last = None
+            self.spoken.append(text[:1200])
+            self.spoken_count += 1
             self.turns.append((stamp, "Кандидат", text[-500:]))
             return None
         if NEW_TOPIC.match(key):

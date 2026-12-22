@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from app.session import Session, SpokenQuestion
 from app.questions import Dialogue
+from app.profile import Profile
 
 
 class SessionChecks(unittest.TestCase):
@@ -14,7 +15,7 @@ class SessionChecks(unittest.TestCase):
     def test_latest_wins(self):
         self.worker.replace("first")
         ident = self.worker.replace("second")
-        self.assertEqual(self.worker.pending, (ident, "second", False))
+        self.assertEqual(self.worker.pending, (ident, "second", False, Profile()))
         self.worker.replace()
         self.assertIsNone(self.worker.pending)
 
@@ -45,12 +46,11 @@ class SessionChecks(unittest.TestCase):
         question = "Сколько человек вы назвали?"
         with patch("app.session.recognize", return_value=question), \
                 patch("app.session.stream_answer", return_value=[]) as generate:
-            self.worker.respond(ident, content, "local", "local")
+            self.worker.respond(ident, content, "local", "local",
+                                profile=Profile(spoken=("В команде было семь человек.",)))
         self.assertIn((ident, "question", question), self.events)
-        prompt = generate.call_args.args[1]
-        self.assertIn(context, prompt)
-        self.assertTrue(prompt.endswith(question))
-        self.assertIn("Кандидат", generate.call_args.kwargs["instructions"])
+        generate.assert_not_called()
+        self.assertIn((ident, "piece", "Вы сказали — В команде было семь человек."), self.events)
 
     def test_cancel_during_stream(self):
         def delayed(*_, **kwargs):

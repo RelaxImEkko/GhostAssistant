@@ -1,6 +1,7 @@
 import ctypes
 import sys
 import time
+from dataclasses import replace
 
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -11,6 +12,8 @@ from .buffer import MIN_RMS
 from .engines import LOCAL
 from .hotkeys import Hotkeys
 from .microphone import VoiceInput
+from .profile import Profile, load_profile
+from .profile_view import ProfileDialog
 from .questions import Dialogue, QuestionGroup, question_parts
 from .segments import Segmenter
 from .session import Session, SpokenQuestion, Transcriber
@@ -34,6 +37,8 @@ class Assistant(Window):
         self.recognizing = None
         self.waiting = None
         self.dialogue = Dialogue()
+        self.profile = Profile()
+        self.resume_button.clicked.connect(self.configure_profile)
         self.segments = Segmenter()
         self.worker = Session()
         self.transcriber = Transcriber(self.worker)
@@ -69,6 +74,11 @@ class Assistant(Window):
         self.tail.timeout.connect(self.finish_audio)
         self.scan()
         self.update_keys()
+        try:
+            self.profile = load_profile()
+        except (ValueError, OSError):
+            self.note.setText("Сохранённый профиль не читается. Загрузите резюме заново.")
+        self.show_profile_state()
         self.transcriber.start()
         self.worker.start()
 
@@ -80,6 +90,25 @@ class Assistant(Window):
     def configure(self):
         self.hotkeys.configure()
         self.update_keys()
+
+    def show_profile_state(self):
+        loaded = bool(self.profile.resume)
+        self.resume_button.setChecked(loaded)
+        self.resume_button.setText("Резюме ✓" if loaded else "Резюме")
+
+    def configure_profile(self):
+        self.show_profile_state()
+        count = self.dialogue.spoken_count
+        editor = ProfileDialog(self.profile, self.dialogue.spoken, self)
+        if editor.exec():
+            if self.busy or self.waiting is not None:
+                self.abort()
+            self.profile = editor.profile
+            if editor.edited is not None:
+                self.dialogue.replace_spoken(editor.edited, count)
+            self.show_profile_state()
+            self.note.setText("Резюме учитывается в ответах." if self.profile.resume else "Настройки обновлены. Резюме не подключено.")
+        editor.deleteLater()
 
     def set_pinned(self, pinned):
         # Preserve the HWND holding RegisterHotKey registrations.
@@ -347,7 +376,7 @@ class Assistant(Window):
             self.timing.clear()
             self.enable_actions()
             return
-        self.submit(group, automatic=True)
+        self.submit(group, automatic=True, since=stamp)
 
     def by_audio(self):
         if self.ask.isEnabled():
@@ -391,12 +420,13 @@ class Assistant(Window):
                 self.dialogue.remember(time.monotonic(), text)
             self.submit(QuestionGroup(question_parts(text), context) if context else text)
 
-    def submit(self, content, automatic=False):
+    def submit(self, content, automatic=False, since=None):
         self.tail.stop()
         self.automatic_request = automatic
         self.busy = True
-        self.started = time.monotonic()
-        self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData())
+        self.started = time.monotonic() if since is None else since
+        profile = replace(self.profile, spoken=tuple(self.dialogue.spoken))
+        self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData(), profile=profile)
         self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
         self.enable_actions()
@@ -415,7 +445,9 @@ class Assistant(Window):
             self.chat.append(value)
         else:
             self.busy = False
-            self.timing.setText(f"{time.monotonic() - self.started:.1f} с".replace(".", ",") if kind == "done" else "")
+            elapsed = time.monotonic() - self.started
+            duration = "< 0,1 с" if elapsed < .1 else f"{elapsed:.1f} с".replace(".", ",")
+            self.timing.setText(duration if kind == "done" else "")
             if kind == "error":
                 self.note.setText(value)
             elif self.live and self.auto.isChecked():
@@ -457,6 +489,7 @@ class Assistant(Window):
     def reset(self):
         self.abort()
         self.pause()
+        self.dialogue.spoken.clear()
         self.mode.setText("Остановлено")
         self.timing.clear()
         self.question.clear()

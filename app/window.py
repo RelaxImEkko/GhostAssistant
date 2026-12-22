@@ -92,7 +92,10 @@ class Window(QWidget):
         self.keys = button("keys", "", "Горячие клавиши")
         self.pin = button("pin", "", "Поверх других окон")
         self.pin.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.2.2"), None, self.status, self.pin, self.keys)
+        self.resume_button = button("resume", "Резюме", "Резюме, вакансия и мои ответы")
+        self.resume_button.setCheckable(True)
+        row(layout, logo, label("Реплика", "brand"), label("0.3"), None, self.status,
+            self.resume_button, self.pin, self.keys)
         layout.addSpacing(2)
 
         card = QFrame()

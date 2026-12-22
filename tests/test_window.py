@@ -114,6 +114,27 @@ class WindowTests(unittest.TestCase):
         w.stop.click()
         self.assertFalse(w.chat.items)
 
+    def test_profile_and_own_answers_reach_every_input_path(self):
+        from app.profile import Profile
+        w = self.w
+        w.profile = Profile("Разработчик. В команде 9 человек.")
+        w.microphones.setCurrentIndex(1)
+        w.listen.click()
+        w.voice.heard(1, time.monotonic(), "Проект длился 8 месяцев.", False)
+        self.listen_to(3, "Сколько месяцев длился проект?")
+        snapshot = w.worker.pending[3]
+        self.assertEqual(snapshot.resume, w.profile.resume)
+        self.assertEqual(snapshot.spoken, ("Проект длился 8 месяцев.",))
+        w.audio.buffer.question.return_value = b"wav"
+        w.ask.click()
+        self.assertEqual(w.worker.pending[3], snapshot)
+        w.question.setPlainText("Сколько человек было в команде?")
+        w.manual.click()
+        self.assertEqual(w.worker.pending[3], snapshot)
+        w.stop.click()
+        self.assertFalse(w.dialogue.spoken)
+        self.assertEqual(w.profile.resume, snapshot.resume)
+
     def test_microphone_error_keeps_playback_and_blocks_late_results(self):
         w = self.w
         w.microphones.setCurrentIndex(1)

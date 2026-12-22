@@ -26,6 +26,7 @@ PATHS = {
     "chat": "M6 17H4V4h16v13h-8l-6 4zM8 9h8M8 12h5",
     "edit": "M4 16l12-12 4 4L8 20H4zM14 6l4 4M13 20h7",
     "send": "M12 20V4m-7 7 7-7 7 7",
+    "resume": "M5 2h10l4 4v16H5zM14 3v5h5M9 12h6M9 16h6",
     "close": "M6 6l12 12M18 6 6 18",
     "chevron": "M6 9l6 6 6-6",
 }

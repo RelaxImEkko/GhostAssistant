@@ -4,8 +4,11 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
-from .answers import CONTEXT_INSTRUCTIONS, INSTRUCTIONS, SERIES_INSTRUCTIONS, stream_answer
+from .answers import (CONTEXT_INSTRUCTIONS, INSTRUCTIONS, REFERENCE_INSTRUCTIONS,
+                      SERIES_INSTRUCTIONS, stream_answer)
 from .engines import LOCAL, answer_engine, speech_engine
+from .grounding import Evidence
+from .profile import Profile
 from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
 
@@ -34,10 +37,10 @@ class Session(QThread):
         self.stt_url = None
         self.speech_lock = threading.Lock()
 
-    def replace(self, content=None, *, use_russian=False):
+    def replace(self, content=None, *, use_russian=False, profile=Profile()):
         with self.changed:
             self.current += 1
-            self.pending = (self.current, content, use_russian) if content else None
+            self.pending = (self.current, content, use_russian, profile) if content else None
             self.changed.notify()
             return self.current
 
@@ -99,15 +102,15 @@ class Session(QThread):
                     raise RuntimeError("Engine stopped")
                 if not self.pending:
                     continue
-                ident, content, use_russian = self.pending
+                ident, content, use_russian, profile = self.pending
                 self.pending = None
             try:
-                self.respond(ident, content, stt, llm, use_russian)
+                self.respond(ident, content, stt, llm, use_russian, profile)
             except Exception:
                 if ident == self.current:
                     self.update.emit(ident, "error", "Ошибка обработки. Повторите запрос или сократите вопрос.")
             finally:
-                del content
+                del content, profile
 
     def transcribe(self, audio, use_russian, stt=None):
         with self.speech_lock:
@@ -115,7 +118,7 @@ class Session(QThread):
                 return self.russian.recognize(audio)
             return recognize(stt or self.stt_url, audio, IT_TERMS)
 
-    def respond(self, ident, content, stt, llm, use_russian=False):
+    def respond(self, ident, content, stt, llm, use_russian=False, profile=Profile()):
         context = ""
         if isinstance(content, SpokenQuestion):
             context, content = content.context, content.audio
@@ -128,18 +131,40 @@ class Session(QThread):
                 return
             self.update.emit(ident, "question", content)
         group = content if isinstance(content, QuestionGroup) else QuestionGroup(question_parts(content), context)
+        evidence = Evidence(profile)
+        grounded = [evidence.personal(part) for part in group.parts]
+        if any(grounded):
+            for i, (part, fact) in enumerate(zip(group.parts, grounded), 1):
+                if ident != self.current:
+                    return
+                if len(group.parts) > 1:
+                    prefix = "\n\n" if i > 1 else ""
+                    self.update.emit(ident, "piece", f"{prefix}{i}. ")
+                if fact:
+                    self.update.emit(ident, "piece", fact)
+                else:
+                    sub = QuestionGroup((part,), (group.context + "\n" + "\n".join(group.parts[:i-1]))[-850:])
+                    self.explain(ident, llm, sub, evidence)
+        else:
+            self.explain(ident, llm, group, evidence)
+        if ident == self.current:
+            self.update.emit(ident, "done", "")
+
+    def explain(self, ident, llm, group, evidence):
         multiple = len(group.parts) > 1
         instructions = SERIES_INSTRUCTIONS if multiple else INSTRUCTIONS
         if "Кандидат — " in group.context:
             instructions += CONTEXT_INSTRUCTIONS
-        answer = stream_answer(llm, group.prompt, instructions=instructions,
+        reference = evidence.reference(group.text)
+        prompt = group.prompt
+        if reference:
+            prompt += "\n\nМатериалы для справки\n" + reference
+        answer = stream_answer(llm, prompt, instructions=instructions + REFERENCE_INSTRUCTIONS,
                                max_tokens=min(640, 120 * len(group.parts)) if multiple else 160)
         for _, piece in answer:
             if ident != self.current:
                 return
             self.update.emit(ident, "piece", piece)
-        if ident == self.current:
-            self.update.emit(ident, "done", "")
 
 
 class Transcriber(QThread):
