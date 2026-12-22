@@ -79,6 +79,42 @@ class WindowTests(unittest.TestCase):
         self.w.stop.click()
         self.assertEqual(self.w.question.toPlainText() + self.w.reply.toPlainText(), "")
 
+    def test_press_during_word_collects_the_ending(self):
+        self.w.listen.click()
+        self.w.audio.buffer.level.return_value = 1200
+        self.w.audio.buffer.question.return_value = b"cut"
+        self.w.ask.click()
+        self.assertIsNone(self.w.worker.pending)
+        self.w.audio.buffer.question.return_value = b"full"
+        QTest.qWait(300)
+        self.assertEqual(self.w.worker.pending[1], b"full")
+
+    def test_mode_is_fixed_at_submission(self):
+        self.assertFalse(self.w.recognizer.currentData())  # GigaAM unavailable at startup
+        self.w.worker.russian = object()
+        self.w.recognizer.setCurrentIndex(0)
+        self.w.on_ready()
+        self.w.send_audio(b"speech")
+        self.w.recognizer.setCurrentIndex(1)
+        self.assertTrue(self.w.worker.pending[2])
+        self.w.send_audio(b"technical")
+        self.assertFalse(self.w.worker.pending[2])
+
+    def test_tail_cancelled_by_pause_and_manual_input(self):
+        self.w.listen.click()
+        self.w.audio.buffer.level.return_value = 100
+        self.w.ask.click()
+        self.w.listen.click()
+        self.assertFalse(self.w.busy)
+        self.assertFalse(self.w.tail.isActive())
+        self.w.listen.click()
+        self.w.ask.click()
+        self.w.question.setPlainText("Новый вопрос")
+        self.w.manual.click()
+        QTest.qWait(300)
+        self.assertEqual(self.w.worker.pending[1], "Новый вопрос")
+        self.w.audio.buffer.question.assert_not_called()
+
     def test_conflict_uses_other_keys(self):
         other = Hotkeys(QWidget(), (print, print, print))
         try:

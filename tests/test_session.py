@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app.session import Session
 
@@ -13,9 +13,29 @@ class SessionChecks(unittest.TestCase):
     def test_latest_wins(self):
         self.worker.replace("first")
         ident = self.worker.replace("second")
-        self.assertEqual(self.worker.pending, (ident, "second"))
+        self.assertEqual(self.worker.pending, (ident, "second", False))
         self.worker.replace()
         self.assertIsNone(self.worker.pending)
+
+    def test_russian_mode_does_not_send_audio_to_whisper(self):
+        self.worker.russian = Mock()
+        self.worker.russian.recognize.return_value = "Вы меня слышите?"
+        ident = self.worker.replace(b"wav", use_russian=True)
+        with patch("app.session.recognize") as whisper, patch("app.session.stream_answer", return_value=[]):
+            self.worker.respond(ident, b"wav", "", "", True)
+        whisper.assert_not_called()
+        self.worker.russian.recognize.assert_called_once_with(b"wav")
+        self.assertIn((ident, "question", "Вы меня слышите?"), self.events)
+
+    def test_technical_mode_keeps_whisper(self):
+        self.worker.russian = Mock()
+        ident = self.worker.replace(b"wav")
+        with patch("app.session.recognize", return_value="Что такое API?") as whisper, \
+                patch("app.session.stream_answer", return_value=[]):
+            self.worker.respond(ident, b"wav", "local", "")
+        self.worker.russian.recognize.assert_not_called()
+        whisper.assert_called_once()
+        self.assertIn((ident, "question", "Что такое API?"), self.events)
 
     def test_cancel_during_stream(self):
         def delayed(*_):

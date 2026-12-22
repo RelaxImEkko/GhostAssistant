@@ -7,6 +7,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .audio import Loopback, outputs
+from .buffer import MIN_RMS
 from .engines import LOCAL
 from .hotkeys import Hotkeys
 from .session import Session
@@ -45,6 +46,9 @@ class Assistant(Window):
         QShortcut(QKeySequence("Escape"), self, activated=self.abort)
         self.poll = QTimer(self, interval=50)
         self.poll.timeout.connect(self.tick)
+        # A keypress on the final syllable may precede the last WASAPI packets.
+        self.tail = QTimer(self, interval=220, singleShot=True)
+        self.tail.timeout.connect(self.finish_audio)
         self.scan()
         self.update_keys()
         self.worker.start()
@@ -112,6 +116,7 @@ class Assistant(Window):
         self.listen.setEnabled(bool(device) and not self.testing)
         self.stop.setEnabled(self.live or self.busy or bool(self.question.toPlainText() or self.reply.toPlainText()))
         self.cancel.setEnabled(self.busy or self.testing)
+        self.recognizer.setEnabled(self.loaded and not self.testing and self.worker.russian is not None)
         self.demo.setEnabled(self.loaded and not self.live and not self.busy and
                              device is not None and device.playback is not None)
         self.ask.setEnabled(self.live and self.loaded and not self.testing)
@@ -120,6 +125,9 @@ class Assistant(Window):
 
     def on_ready(self):
         self.loaded = True
+        if self.worker.russian is None:
+            self.recognizer.setCurrentIndex(1)
+            self.note.setText("GigaAM недоступна. Включено распознавание Whisper.")
         self.status.setText("●  Модели готовы")
         self.enable_actions()
 
@@ -151,6 +159,8 @@ class Assistant(Window):
         self.poll.start()
 
     def pause(self):
+        if self.tail.isActive():
+            self.abort()
         self.poll.stop()
         self.live = self.testing = False
         try:
@@ -186,10 +196,11 @@ class Assistant(Window):
         self.note.setText("Играет пример. После вопроса захват остановится автоматически.")
         self.enable_actions()
         try:
-            self.audio.play_example(self.devices.currentData(), LOCAL / "audio/04.wav")
+            name = "00.wav" if self.recognizer.currentData() else "04.wav"
+            self.audio.play_example(self.devices.currentData(), LOCAL / "audio" / name)
         except (OSError, ValueError):
             self.pause()
-            self.note.setText("Не удалось воспроизвести пример. Проверьте выход и запись 04.wav.")
+            self.note.setText("Не удалось воспроизвести пример. Проверьте выход и пробные записи.")
 
     def tick(self):
         try:
@@ -213,12 +224,25 @@ class Assistant(Window):
 
     def by_audio(self):
         if self.ask.isEnabled():
-            self.send_audio(self.audio.buffer.question())
+            if self.audio.buffer.level() >= MIN_RMS:
+                self.ident = self.worker.replace()
+                self.busy = True
+                self.timing.setText("Дослушиваю…")
+                self.tail.start()
+                self.enable_actions()
+            else:
+                self.finish_audio()
         elif not self.testing:
             self.note.setText("Нажмите «Слушать» и дождитесь готовности моделей.")
 
+    def finish_audio(self):
+        self.tail.stop()
+        if self.live:
+            self.send_audio(self.audio.buffer.question())
+
     def send_audio(self, sound):
         if not sound:
+            self.abort()
             self.note.setText("Нет недавней речи. Проверьте выход и нажмите сразу после вопроса.")
             return
         self.question.clear()
@@ -233,10 +257,11 @@ class Assistant(Window):
             self.submit(text)
 
     def submit(self, content):
+        self.tail.stop()
         self.busy = True
         self.reply.clear()
         self.started = time.monotonic()
-        self.ident = self.worker.replace(content)
+        self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData())
         self.timing.setText("Распознаю…" if isinstance(content, bytes) else "Готовлю ответ…")
         self.note.setText("Повторный запрос заменит текущий.")
         self.enable_actions()
@@ -265,6 +290,7 @@ class Assistant(Window):
         self.note.setText("Подсказка скопирована.")
 
     def abort(self):
+        self.tail.stop()
         if self.testing:
             self.pause()
         elif not self.busy:
@@ -288,6 +314,7 @@ class Assistant(Window):
 
     def closeEvent(self, event):
         self.closing = True
+        self.tail.stop()
         self.hotkeys.clear()
         self.worker.stop()
         self.poll.stop()

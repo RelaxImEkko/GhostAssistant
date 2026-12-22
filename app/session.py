@@ -4,7 +4,7 @@ from PySide6.QtCore import QThread, Signal
 
 from .answers import stream_answer
 from .engines import LOCAL, answer_engine, speech_engine
-from .speech import IT_TERMS, recognize
+from .speech import IT_TERMS, RussianSpeech, recognize
 
 
 class Session(QThread):
@@ -21,11 +21,12 @@ class Session(QThread):
         self.current = 0
         self.pending = None
         self.processes = []
+        self.russian = None
 
-    def replace(self, content=None):
+    def replace(self, content=None, *, use_russian=False):
         with self.changed:
             self.current += 1
-            self.pending = (self.current, content) if content else None
+            self.pending = (self.current, content, use_russian) if content else None
             self.changed.notify()
             return self.current
 
@@ -38,6 +39,17 @@ class Session(QThread):
 
     def run(self):
         try:
+            self.status.emit("Загрузка GigaAM…")
+            warmup = LOCAL / "audio/00.wav"
+            try:
+                self.russian = RussianSpeech()
+                if warmup.is_file():
+                    self.russian.recognize(warmup.read_bytes())
+            except Exception:
+                # The existing Whisper installation also works without ONNX.
+                self.russian = None
+            if self.shutdown.is_set():
+                return
             self.status.emit("Загрузка Whisper…")
             with speech_engine("small", audio_ctx=576, shutdown=self.shutdown) as (stt, wp, _):
                 self.processes = [wp]
@@ -47,7 +59,6 @@ class Session(QThread):
                     if self.shutdown.is_set():
                         return
                     self.status.emit("Прогрев моделей…")
-                    warmup = LOCAL / "audio/00.wav"
                     if warmup.is_file():
                         recognize(stt, warmup.read_bytes(), IT_TERMS)
                     for _ in stream_answer(llm, "Привет", max_tokens=4):
@@ -62,6 +73,7 @@ class Session(QThread):
                 else:
                     self.failed.emit("Не удалось запустить модели. Закройте другие копии и повторите.")
         finally:
+            self.russian = None
             self.processes = []
 
     def listen(self, stt, llm):
@@ -74,19 +86,22 @@ class Session(QThread):
                     raise RuntimeError("Engine stopped")
                 if not self.pending:
                     continue
-                ident, content = self.pending
+                ident, content, use_russian = self.pending
                 self.pending = None
             try:
-                self.respond(ident, content, stt, llm)
+                self.respond(ident, content, stt, llm, use_russian)
             except Exception:
                 if ident == self.current:
                     self.update.emit(ident, "error", "Ошибка обработки. Повторите запрос или сократите вопрос.")
             finally:
                 del content
 
-    def respond(self, ident, content, stt, llm):
+    def respond(self, ident, content, stt, llm, use_russian=False):
         if isinstance(content, bytes):
-            content = recognize(stt, content, IT_TERMS)
+            if use_russian and self.russian is not None:
+                content = self.russian.recognize(content)
+            else:
+                content = recognize(stt, content, IT_TERMS)
             if ident != self.current:
                 return
             if not content:
