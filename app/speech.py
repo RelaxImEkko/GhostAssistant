@@ -53,6 +53,8 @@ def recognize(url, audio, prompt=""):
     boundary = uuid.uuid4().hex
     fields = {"language": "ru", "response_format": "json", "temperature": "0.0",
               "temperature_inc": "0", "prompt": prompt}
+    if len(samples) > 168000:  # Automatic turns can exceed the short manual context.
+        fields["audio_ctx"] = "0"
     data = b"".join(
         (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n').encode()
         for name, value in fields.items()

@@ -35,8 +35,8 @@ def audio_path(index):
     return AUDIO / f"{index:02}.wav"
 
 
-def synthesize():
-    AUDIO.mkdir(exist_ok=True, parents=True)
+def synthesize(phrases=None, folder=AUDIO):
+    folder.mkdir(exist_ok=True, parents=True)
     script = r"""
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Speech
@@ -54,12 +54,13 @@ def synthesize():
         }
     } finally { $voice.Dispose() }
     """
-    phrases = [spoken(q) for q in questions()]
+    if phrases is None:
+        phrases = [spoken(q) for q in questions()]
     subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                   input=json.dumps(phrases).encode("ascii"), cwd=AUDIO, check=True,
+                   input=json.dumps(phrases).encode("ascii"), cwd=folder, check=True,
                    creationflags=subprocess.CREATE_NO_WINDOW)
     for i in range(len(phrases)):
-        path = audio_path(i)
+        path = folder / f"{i:02}.wav"
         with wave.open(str(path), "rb") as wav:
             assert wav.getparams()[:3] == (1, 2, 16000)
             pcm = array("h", wav.readframes(wav.getnframes()))
