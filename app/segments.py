@@ -16,6 +16,7 @@ class Segmenter:
         self.preroll = deque(maxlen=10)
         self.frames = deque(maxlen=25 * 50)
         self.voiced = 0
+        self.started = None
         self.last = None
 
     @property
@@ -26,7 +27,7 @@ class Segmenter:
         if self.last is None or now - self.last < self.silence:
             return
         if self.speaking:
-            result.append((self.last, as_wav(b"".join(self.frames))))
+            result.append((self.started, self.last, as_wav(b"".join(self.frames))))
         self.reset()
 
     def feed(self, frames, now):
@@ -40,6 +41,7 @@ class Segmenter:
                     continue
                 self.frames.extend(self.preroll)
                 self.preroll.clear()
+                self.started = stamp
             if voice:
                 self.last = stamp
                 self.voiced += 1

@@ -46,9 +46,9 @@ def main():
             turns.extend(detector.feed(audio.drain(), now))
         now += 1
         turns.extend(detector.feed([], now))
-        for stamp, wav in turns:
+        for started, stamp, wav in turns:
             text = model.recognize(wav)
-            count += dialogue.hear(stamp, text) is not None
+            count += dialogue.hear(stamp, text, started=started) is not None
             words.append(text)
         if question:
             hits += count > 0

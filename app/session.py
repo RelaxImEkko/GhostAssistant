@@ -3,8 +3,9 @@ from collections import deque
 
 from PySide6.QtCore import QThread, Signal
 
-from .answers import stream_answer
+from .answers import SERIES_INSTRUCTIONS, stream_answer
 from .engines import LOCAL, answer_engine, speech_engine
+from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
 
 
@@ -116,7 +117,13 @@ class Session(QThread):
                 self.update.emit(ident, "error", "Речь не распознана. Проверьте устройство и громкость.")
                 return
             self.update.emit(ident, "question", content)
-        for _, piece in stream_answer(llm, content):
+        group = content if isinstance(content, QuestionGroup) else QuestionGroup(question_parts(content))
+        if len(group.parts) > 1:
+            answer = stream_answer(llm, group.prompt, instructions=SERIES_INSTRUCTIONS,
+                                   max_tokens=min(640, 120 * len(group.parts)))
+        else:
+            answer = stream_answer(llm, group.prompt)
+        for _, piece in answer:
             if ident != self.current:
                 return
             self.update.emit(ident, "piece", piece)
@@ -126,21 +133,21 @@ class Session(QThread):
 
 class Transcriber(QThread):
     """Keep listening during generation. A comment must not interrupt an answer."""
-    result = Signal(int, float, str, bool)
+    result = Signal(int, float, float, str, bool)
 
     def __init__(self, session):
         super().__init__()
         self.session = session
         self.changed = threading.Condition()
-        self.queue = deque(maxlen=3)
+        self.queue = deque(maxlen=8)
         self.closed = False
         self.serial = 0
         self.discarded = 0
 
-    def enqueue(self, stamp, audio, use_russian):
+    def enqueue(self, started, stamp, audio, use_russian):
         with self.changed:
             self.serial += 1
-            self.queue.append((self.serial, stamp, audio, use_russian))
+            self.queue.append((self.serial, started, stamp, audio, use_russian))
             self.changed.notify()
             return self.serial
 
@@ -161,13 +168,13 @@ class Transcriber(QThread):
                 self.changed.wait_for(lambda: self.queue or self.closed)
                 if self.closed:
                     return
-                serial, stamp, audio, use_russian = self.queue.popleft()
+                serial, started, stamp, audio, use_russian = self.queue.popleft()
             try:
                 text = self.session.transcribe(audio, use_russian)
             except Exception:
-                self.result.emit(serial, stamp, "", True)
+                self.result.emit(serial, started, stamp, "", True)
             else:
-                self.result.emit(serial, stamp, text, False)
+                self.result.emit(serial, started, stamp, text, False)
                 del text
             finally:
                 del audio

@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from app.session import Session
+from app.questions import Dialogue
 
 
 class SessionChecks(unittest.TestCase):
@@ -46,6 +47,19 @@ class SessionChecks(unittest.TestCase):
         with patch("app.session.stream_answer", delayed):
             self.worker.respond(request, "hi", "", "")
         self.assertEqual(self.events, [(request, "piece", "first")])
+
+    def test_all_questions_reach_model_in_order(self):
+        dialogue = Dialogue()
+        dialogue.hear(2, "Как работает кэш?")
+        group = dialogue.hear(4, "Когда его очищать? Почему?")
+        for content in (group, group.text):
+            request = self.worker.replace(content)
+            with patch("app.session.stream_answer", return_value=[]) as generate:
+                self.worker.respond(request, content, "", "")
+            self.assertEqual(generate.call_args.args[1], group.prompt)
+            self.assertIn("КАЖДЫЙ", generate.call_args.kwargs["instructions"])
+            self.assertGreater(generate.call_args.kwargs["max_tokens"], 160)
+            self.assertIn("1. Как работает кэш?\n2. Когда его очищать?\n3. Почему?", group.prompt)
 
     def test_stale_transcript_is_not_sent(self):
         def supersede(*_):

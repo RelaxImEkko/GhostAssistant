@@ -43,7 +43,8 @@ class WindowTests(unittest.TestCase):
 
     def listen_to(self, stamp, text):
         with patch.object(self.w.worker, "transcribe", return_value=text):
-            self.w.recognizing = self.w.transcriber.enqueue(self.start_time + stamp, b"wav", False)
+            end = self.start_time + stamp
+            self.w.recognizing = self.w.transcriber.enqueue(end - .8, end, b"wav", False)
             self.wait_for_transcription()
 
     def wait_for_transcription(self):
@@ -58,7 +59,7 @@ class WindowTests(unittest.TestCase):
         w.audio.buffer = RecentAudio()
         w.listen.click()
         recording = list(frames(audio_path(0)))
-        start = time.monotonic() - .8 - len(recording) * .02
+        start = time.monotonic() - 1.2 - len(recording) * .02
         for i, frame in enumerate(recording):
             w.audio.buffer.add(frame, start + i * .02)
         with patch.object(w.worker, "transcribe", return_value="Чем отличается файл от папки?") as stt:
@@ -66,7 +67,7 @@ class WindowTests(unittest.TestCase):
             self.wait_for_transcription()
             w.tick()
             stt.assert_called_once()
-        self.assertEqual(w.worker.pending[1], "Чем отличается файл от папки?")
+        self.assertEqual(w.worker.pending[1].text, "Чем отличается файл от папки?")
         self.assertTrue(w.automatic_request)
         self.assertTrue(w.busy)
 
@@ -74,7 +75,7 @@ class WindowTests(unittest.TestCase):
         self.w.listen.click()
         self.w.reply.setPlainText("Предыдущий ответ")
         with patch.object(self.w.worker, "transcribe", side_effect=ValueError):
-            self.w.recognizing = self.w.transcriber.enqueue(3, b"wav", False)
+            self.w.recognizing = self.w.transcriber.enqueue(1, 3, b"wav", False)
             self.wait_for_transcription()
         self.assertIn("Не удалось распознать", self.w.note.text())
         self.assertEqual(self.w.reply.toPlainText(), "Предыдущий ответ")
@@ -89,7 +90,7 @@ class WindowTests(unittest.TestCase):
         self.listen_to(1, "На прошлом проекте вы не уложились в срок.")
         self.assertIsNone(w.worker.pending)
         self.listen_to(3, "Что вы сделали бы в такой ситуации?")
-        self.assertIn("не уложились", w.worker.pending[1])
+        self.assertIn("не уложились", w.worker.pending[1].prompt)
         self.assertEqual(w.question.toPlainText(), "Что вы сделали бы в такой ситуации?")
         first = w.ident
         w.received(first, "piece", "Оценю задержку.")
@@ -98,8 +99,8 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(first, w.ident)
         self.assertEqual(w.reply.toPlainText(), "Оценю задержку.")
         self.listen_to(9, "А в чём минус?")
-        self.assertIn("в такой ситуации", w.worker.pending[1])
-        self.assertTrue(w.worker.pending[1].endswith("А в чём минус?"))
+        self.assertIn("в такой ситуации", w.worker.pending[1].prompt)
+        self.assertTrue(w.worker.pending[1].prompt.endswith("А в чём минус?"))
         self.assertGreater(w.ident, first)
         w.received(first, "piece", "late")
         self.assertFalse(w.reply.toPlainText())
@@ -119,11 +120,70 @@ class WindowTests(unittest.TestCase):
         self.listen_to(5, "Зачем нужен Docker?")
         self.assertEqual(self.w.question.toPlainText(), "Зачем нужен Docker?")
 
+    def test_wait_for_continuation_then_submit_once(self):
+        w = self.w
+        w.listen.click()
+        w.poll.stop()
+        end = time.monotonic() - .6
+        w.heard(1, end - 2, end, "Что такое индекс?", False)
+        self.assertIsNotNone(w.waiting)
+        self.assertIsNone(w.worker.pending)
+        w.segments.started = end + .8
+        w.send_when_quiet(end + 1.5)
+        self.assertIsNone(w.worker.pending)
+        w.segments.reset()
+        w.recognizing = 2
+        w.send_when_quiet(end + 5)
+        self.assertIsNone(w.worker.pending)
+        w.heard(2, end + .8, end + 5, "Чем он полезен? А в чём минус?", False)
+        self.assertIsNone(w.worker.pending)
+        w.send_when_quiet(end + 6.1)
+        w.send_when_quiet(end + 7)
+        self.assertEqual(w.ident, 1)
+        self.assertEqual(w.question_title.text(), "Вопросы · 3")
+        self.assertEqual(w.question.toPlainText().splitlines(),
+                         ["Что такое индекс?", "Чем он полезен?", "А в чём минус?"])
+        self.assertEqual(w.worker.pending[1].text, w.question.toPlainText())
+
+    def test_series_replaces_partial_and_completed_answer(self):
+        w = self.w
+        w.listen.click()
+        self.listen_to(1, "Что такое кэш?")
+        first = w.ident
+        w.received(first, "piece", "Старая подсказка")
+        self.listen_to(4, "Где он хранится?")
+        w.received(first, "done", "")
+        self.assertTrue(w.busy)
+        self.assertEqual(len(w.worker.pending[1].parts), 2)
+        w.received(w.ident, "piece", "Два ответа")
+        w.received(w.ident, "done", "")
+        self.listen_to(8, "А когда его очищают?")
+        self.assertEqual(w.worker.pending[1].parts, ("Что такое кэш?", "Где он хранится?", "А когда его очищают?"))
+        self.assertEqual(w.reply.toPlainText(), "")
+        w.cancel.click()
+        self.listen_to(9, "Почему?")
+        self.assertEqual(w.worker.pending[1].parts, ("Почему?",))
+
+    def test_cancel_or_pause_before_answer(self):
+        w = self.w
+        w.listen.click()
+        for i, button in enumerate((w.cancel, w.auto, w.listen), 1):
+            now = time.monotonic()
+            w.heard(i, now - 1, now, "Что такое кэш?", False)
+            self.assertIsNotNone(w.waiting)
+            button.click()
+            w.send_when_quiet(now + 4)
+            self.assertIsNone(w.waiting)
+            self.assertIsNone(w.worker.pending)
+            self.assertIsNone(w.dialogue.series)
+            if not w.auto.isChecked():
+                w.auto.click()
+
     def test_pending_speech_cannot_cross_user_actions(self):
         w = self.w
         w.listen.click()
         for action in (w.listen, w.cancel, w.auto, w.ask, w.stop):
-            serial = w.transcriber.enqueue(1, b"wav", False)
+            serial = w.transcriber.enqueue(0, 1, b"wav", False)
             w.recognizing = serial
             w.enable_actions()
             action.click()
@@ -131,7 +191,7 @@ class WindowTests(unittest.TestCase):
                 w.listen.click()
             if not w.auto.isChecked():
                 w.auto.click()
-            w.heard(serial, 1, "Как это работает?", False)
+            w.heard(serial, 0, 1, "Как это работает?", False)
             self.assertFalse(w.question.toPlainText())
             self.assertFalse(w.dialogue.turns)
 

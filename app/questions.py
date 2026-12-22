@@ -1,6 +1,17 @@
 """Fast, offline cues for Russian interview requests and follow-up questions."""
 import re
 from collections import deque
+from dataclasses import dataclass
+
+SERIES_GAP = 3.0
+FOLLOW_UP_GAP = 8.0
+FOLLOW_UP = re.compile(r"^(?:а|и|тогда|почему|зачем|например|в ч[её]м (?:его|е[её]|их|минус|плюс)|"
+                       r"как (?:это|его|е[её]|их)|что (?:если|тогда)|можно (?:пример|подробнее))\b", re.I)
+NEW_TOPIC = re.compile(r"^(?:(?:теперь|давайте) )?(?:(?:новый|другой|следующий) вопрос|"
+                       r"другая тема|сменим тему|перейд[её]м к|переходим к)\b", re.I)
+LINKED_QUESTION = re.compile(
+    r",?\s+(?=(?:и|а)\s+(?:(?:в|на|для|с|от|к|из)\s+)?"
+    r"(?:как|како\w*|каки\w*|какая|какую|почему|зачем|когда|где|сколько|что|ч[её]м|чего|кто|если)\b)", re.I)
 
 FILLER = re.compile(r"^(?:(?:и|а|ну|так|вот|хорошо|ладно|тогда|теперь|пожалуйста|давайте|"
                     r"скажите пожалуйста|подскажите пожалуйста) )+")
@@ -56,38 +67,108 @@ def expects_answer(text):
     return False
 
 
+def question_parts(text):
+    """Keep conditions with their question, including when ASR returns one long turn."""
+    parts, pending = [], []
+    for sentence in re.split(r"(?<=[.!…])\s+|(?<=\?)\s*|\n+", text.strip()):
+        if not sentence:
+            continue
+        # ASR often renders rapid questions as "... и чем ...?" with one question mark.
+        clauses = LINKED_QUESTION.split(sentence)
+        if len(clauses) > 1 and all(expects_answer(clause) for clause in clauses):
+            clauses = [s[0].upper() + s[1:] + ("?" if i < len(clauses) - 1 else "")
+                       for i, s in enumerate(clauses)]
+        else:
+            clauses = [sentence]
+        for clause in clauses:
+            pending.append(clause)
+            if expects_answer(clause):
+                parts.append(" ".join(pending))
+                pending.clear()
+    if not parts:
+        return (text.strip(),)
+    if pending:
+        parts[-1] += " " + " ".join(pending)
+    return tuple(parts)
+
+
+@dataclass(frozen=True)
+class QuestionGroup:
+    parts: tuple[str, ...]
+    context: str = ""
+
+    @property
+    def text(self):
+        return "\n".join(self.parts)
+
+    @property
+    def prompt(self):
+        lead = f"Условия и контекст разговора\n{self.context}\n\n" if self.context else ""
+        if len(self.parts) == 1:
+            return lead + ("Вопрос\n" if lead else "") + self.text
+        numbered = "\n".join(f"{i}. {item}" for i, item in enumerate(self.parts, 1))
+        return lead + f"Связанные вопросы собеседника ({len(self.parts)})\n{numbered}"
+
+
 class Dialogue:
-    """Keep only recent turn context. Never use a microphone turn as a trigger."""
+    """Separate the current question series from older background information."""
     def __init__(self):
         self.turns = deque(maxlen=4)
         self.last = None
+        self.series = None
 
     def clear(self):
         self.turns.clear()
         self.last = None
+        self.series = None
 
     def expire(self, now):
         while self.turns and now - self.turns[0][0] >= 80:
             self.turns.popleft()
-        if self.last and now - self.last[1] >= 6:
+        if self.last and now - self.last[1] >= 80:
             self.last = None
+            self.series = None
 
-    def hear(self, stamp, text, *, microphone=False):
+    def background(self, include_questions):
+        lines = []
+        for _, speaker, words in reversed(self.turns):
+            if speaker == "Вопрос" and not include_questions:
+                break
+            lines.append(f"{speaker} — {words}")
+        return "\n".join(reversed(lines))[-850:]
+
+    def hear(self, stamp, text, *, started=None, microphone=False):
         self.expire(stamp)
+        text = text.strip()
         key = normalized(text)
         if not key:
             return None
+        if not microphone and NEW_TOPIC.match(key):
+            self.clear()
         if microphone or not expects_answer(text):
+            self.series = None
             if len(key.split()) >= 3:
                 speaker = "Кандидат" if microphone else "Собеседник"
                 self.turns.append((stamp, speaker, text[-400:]))
             return None
         if self.last and key == self.last[0] and stamp - self.last[1] < 6:
             return None
-        context = [f"{speaker} — {words}" for when, speaker, words in self.turns if when <= stamp]
-        self.remember(stamp, text)
-        return "\n".join(context)[-850:]
+        # A long second question can start almost immediately after the first.
+        # Use the gap between voice frames, not the delay between transcripts.
+        follow_up = bool(FOLLOW_UP.match(key))
+        parts = question_parts(text)
+        gap = (stamp if started is None else started) - self.last[1] if self.last else float("inf")
+        limit = FOLLOW_UP_GAP if follow_up else SERIES_GAP
+        if self.series and gap <= limit and len(self.series.text) + len(text) < 1600:
+            group = QuestionGroup(self.series.parts + parts, self.series.context)
+        else:
+            group = QuestionGroup(parts, self.background(follow_up))
+        self.remember(stamp, text, group)
+        return group
 
-    def remember(self, stamp, question):
+    def remember(self, stamp, question, group=None):
         self.last = (normalized(question), stamp)
+        self.series = group
+        if group is None and expects_answer(question):
+            self.series = QuestionGroup(question_parts(question))
         self.turns.append((stamp, "Вопрос", question[-400:]))

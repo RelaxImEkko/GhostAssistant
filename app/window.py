@@ -83,7 +83,7 @@ class Window(QWidget):
         self.keys = button("keys", "", "Горячие клавиши")
         self.pin = button("pin", "", "Поверх других окон")
         self.pin.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.2"), None, self.status, self.pin, self.keys)
+        row(layout, logo, label("Реплика", "brand"), label("0.2.1"), None, self.status, self.pin, self.keys)
         layout.addSpacing(2)
 
         card = QFrame()
@@ -120,7 +120,8 @@ class Window(QWidget):
         self.auto.setCheckable(True)
         self.auto.setChecked(True)
         self.auto.setFixedHeight(34)
-        row(layout, label("Вопрос", "section"), None, self.auto, self.recognizer)
+        self.question_title = label("Вопрос", "section")
+        row(layout, self.question_title, None, self.auto, self.recognizer)
         self.question = QuestionEdit()
         self.question.setAccessibleName("Вопрос")
         self.question.setPlaceholderText("Нажмите «Слушать» или введите вопрос здесь…")

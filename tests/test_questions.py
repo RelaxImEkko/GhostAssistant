@@ -26,15 +26,61 @@ class IntentTests(unittest.TestCase):
 
     def test_context_and_duplicate(self):
         dialog = Dialogue()
-        self.assertEqual(dialog.hear(1, "Что такое LEFT JOIN?"), "")
+        self.assertEqual(dialog.hear(1, "Что такое LEFT JOIN?").context, "")
         self.assertIsNone(dialog.hear(4, "что такое left join"))
         self.assertIsNone(dialog.hear(5, "Почему так устроен запрос?", microphone=True))
-        context = dialog.hear(7, "А в чём минус?")
+        context = dialog.hear(7, "А в чём минус?").context
         self.assertIn("LEFT JOIN", context)
         self.assertIn("Кандидат", context)
-        self.assertEqual(dialog.hear(100, "Что такое SQL?"), "")
+        self.assertEqual(dialog.hear(100, "Что такое SQL?").context, "")
         dialog.clear()
-        self.assertEqual(dialog.hear(101, "Что такое SQL?"), "")
+        self.assertEqual(dialog.hear(101, "Что такое SQL?").context, "")
+
+    def test_questions_in_one_segment_and_across_a_long_follow_up(self):
+        dialog = Dialogue()
+        dialog.hear(1, "Есть две таблицы с заказами.")
+        first = dialog.hear(6, "Чем отличаются соединения? Когда использовать каждое?")
+        self.assertEqual(first.parts, ("Чем отличаются соединения?", "Когда использовать каждое?"))
+        group = dialog.hear(19, "А если справа есть дубликаты?", started=7.5)
+        self.assertEqual(group.parts, first.parts + ("А если справа есть дубликаты?",))
+        self.assertIn("две таблицы", group.context)
+        for part in group.parts:
+            self.assertEqual(group.prompt.count(part), 1)
+
+    def test_fast_speech_with_one_question_mark(self):
+        group = Dialogue().hear(10, "Что такое кэш? Зачем он нужен, а в чём его недостатки?")
+        self.assertEqual(group.parts, ("Что такое кэш?", "Зачем он нужен?", "А в чём его недостатки?"))
+        group = Dialogue().hear(12, "Что такое оперативная память и чем она отличается от памяти на диске?")
+        self.assertEqual(len(group.parts), 2)
+        group = Dialogue().hear(14, "Есть две таблицы. Чем отличаются первая и вторая?")
+        self.assertEqual(group.parts, ("Есть две таблицы. Чем отличаются первая и вторая?",))
+
+    def test_pause_topic_change_and_statements_end_series(self):
+        for boundary in ("Хорошо, спасибо.", "Новый вопрос.", "Мы используем другую систему."):
+            dialog = Dialogue()
+            dialog.hear(1, "Что такое API?")
+            self.assertIsNone(dialog.hear(2, boundary))
+            fresh = dialog.hear(3, "Как работает индекс?")
+            self.assertEqual(fresh.parts, ("Как работает индекс?",))
+            self.assertNotIn("API", fresh.prompt)
+        dialog = Dialogue()
+        dialog.hear(1, "Что такое API?")
+        self.assertEqual(len(dialog.hear(7, "Как работает индекс?").parts), 1)
+        self.assertEqual(len(dialog.hear(12, "А в чём его минус?").parts), 2)
+        fresh = dialog.hear(13, "Следующий вопрос. Что такое HTTP?")
+        self.assertEqual(len(fresh.parts), 1)
+        self.assertNotIn("индекс", fresh.prompt)
+
+    def test_series_keeps_first_question_and_skips_duplicate(self):
+        dialog = Dialogue()
+        dialog.hear(1, "Что такое кэш?")
+        self.assertIsNone(dialog.hear(2, "что такое кэш"))
+        for i, question in enumerate(("Зачем он нужен?", "Когда его очищать?", "В чём минусы?",
+                                      "Где хранить данные?", "И как их обновлять?"), 3):
+            group = dialog.hear(i, question)
+        self.assertEqual(len(group.parts), 6)
+        self.assertEqual(group.parts[0], "Что такое кэш?")
+        self.assertEqual(group.parts[-1], "И как их обновлять?")
 
 
 class SegmentTests(unittest.TestCase):
