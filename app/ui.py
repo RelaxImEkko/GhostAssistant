@@ -19,6 +19,8 @@ PATHS = {
     "keys": "M2 5h20v14H2zM5 9h.3m3 0h.3m3 0h.3m3 0h.3m3 0h.3M5 12h.3m3 0h.3m3 0h.3m3 0h.3m3 0h.3M8 15h8",
     "arrow": "M5 12h14m-6-6 6 6-6 6",
     "pin": "M8 3h8M9 3v6l-4 5v1h14v-1l-4-5V3M12 15v6",
+    "check": "M4 12l5 5L20 6",
+    "minus": "M5 12h14",
     "close": "M6 6l12 12M18 6 6 18",
     "chevron": "M6 9l6 6 6-6",
 }

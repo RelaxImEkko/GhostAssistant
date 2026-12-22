@@ -1,4 +1,5 @@
 import threading
+from collections import deque
 
 from PySide6.QtCore import QThread, Signal
 
@@ -22,6 +23,8 @@ class Session(QThread):
         self.pending = None
         self.processes = []
         self.russian = None
+        self.stt_url = None
+        self.speech_lock = threading.Lock()
 
     def replace(self, content=None, *, use_russian=False):
         with self.changed:
@@ -64,6 +67,7 @@ class Session(QThread):
                     for _ in stream_answer(llm, "Привет", max_tokens=4):
                         if self.shutdown.is_set():
                             return
+                    self.stt_url = stt
                     self.ready.emit()
                     self.listen(stt, llm)
         except Exception as exc:
@@ -73,6 +77,7 @@ class Session(QThread):
                 else:
                     self.failed.emit("Не удалось запустить модели. Закройте другие копии и повторите.")
         finally:
+            self.stt_url = None
             self.russian = None
             self.processes = []
 
@@ -96,12 +101,15 @@ class Session(QThread):
             finally:
                 del content
 
+    def transcribe(self, audio, use_russian, stt=None):
+        with self.speech_lock:
+            if use_russian and self.russian is not None:
+                return self.russian.recognize(audio)
+            return recognize(stt or self.stt_url, audio, IT_TERMS)
+
     def respond(self, ident, content, stt, llm, use_russian=False):
         if isinstance(content, bytes):
-            if use_russian and self.russian is not None:
-                content = self.russian.recognize(content)
-            else:
-                content = recognize(stt, content, IT_TERMS)
+            content = self.transcribe(content, use_russian, stt)
             if ident != self.current:
                 return
             if not content:
@@ -114,3 +122,52 @@ class Session(QThread):
             self.update.emit(ident, "piece", piece)
         if ident == self.current:
             self.update.emit(ident, "done", "")
+
+
+class Transcriber(QThread):
+    """Keep listening during generation. A comment must not interrupt an answer."""
+    result = Signal(int, float, str, bool)
+
+    def __init__(self, session):
+        super().__init__()
+        self.session = session
+        self.changed = threading.Condition()
+        self.queue = deque(maxlen=3)
+        self.closed = False
+        self.serial = 0
+        self.discarded = 0
+
+    def enqueue(self, stamp, audio, use_russian):
+        with self.changed:
+            self.serial += 1
+            self.queue.append((self.serial, stamp, audio, use_russian))
+            self.changed.notify()
+            return self.serial
+
+    def clear(self):
+        with self.changed:
+            self.discarded = self.serial
+            self.queue.clear()
+
+    def stop(self):
+        with self.changed:
+            self.closed = True
+            self.queue.clear()
+            self.changed.notify()
+
+    def run(self):
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.queue or self.closed)
+                if self.closed:
+                    return
+                serial, stamp, audio, use_russian = self.queue.popleft()
+            try:
+                text = self.session.transcribe(audio, use_russian)
+            except Exception:
+                self.result.emit(serial, stamp, "", True)
+            else:
+                self.result.emit(serial, stamp, text, False)
+                del text
+            finally:
+                del audio

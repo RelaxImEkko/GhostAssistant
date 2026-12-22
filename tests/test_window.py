@@ -1,4 +1,5 @@
 import ctypes
+import time
 import unittest
 from unittest.mock import patch
 
@@ -7,9 +8,12 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from app.audio import Output
+from app.buffer import RecentAudio
 from app.hotkeys import Hotkeys, WM_HOTKEY
 from app.main import Assistant
 from app.session import Session
+from bench.auto import frames
+from bench.prepare import audio_path
 
 
 class WindowTests(unittest.TestCase):
@@ -27,6 +31,8 @@ class WindowTests(unittest.TestCase):
         self.w.show()
         self.w.on_ready()
         self.w.audio.buffer.level.return_value = 0
+        # Match the live timer's clock even when an event loop tick lands mid-test.
+        self.start_time = time.monotonic() - 10
         self.addCleanup(self.w.close)
 
     def hotkey(self, ident):
@@ -34,6 +40,110 @@ class WindowTests(unittest.TestCase):
         self.assertIn(ident, self.w.hotkeys.bound)
         self.assertTrue(ctypes.windll.user32.PostMessageW(handle, WM_HOTKEY, ident, 0))
         QTest.qWait(45)
+
+    def listen_to(self, stamp, text):
+        with patch.object(self.w.worker, "transcribe", return_value=text):
+            self.w.recognizing = self.w.transcriber.enqueue(self.start_time + stamp, b"wav", False)
+            self.wait_for_transcription()
+
+    def wait_for_transcription(self):
+        deadline = time.monotonic() + 2
+        while self.w.recognizing is not None and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertIsNone(self.w.recognizing)
+
+    def test_end_of_playback_triggers_without_keypress(self):
+        w = self.w
+        w.audio.buffer = RecentAudio()
+        w.listen.click()
+        recording = list(frames(audio_path(0)))
+        start = time.monotonic() - .8 - len(recording) * .02
+        for i, frame in enumerate(recording):
+            w.audio.buffer.add(frame, start + i * .02)
+        with patch.object(w.worker, "transcribe", return_value="Чем отличается файл от папки?") as stt:
+            w.tick()
+            self.wait_for_transcription()
+            w.tick()
+            stt.assert_called_once()
+        self.assertEqual(w.worker.pending[1], "Чем отличается файл от папки?")
+        self.assertTrue(w.automatic_request)
+        self.assertTrue(w.busy)
+
+    def test_transcription_error_does_not_clear_previous_answer(self):
+        self.w.listen.click()
+        self.w.reply.setPlainText("Предыдущий ответ")
+        with patch.object(self.w.worker, "transcribe", side_effect=ValueError):
+            self.w.recognizing = self.w.transcriber.enqueue(3, b"wav", False)
+            self.wait_for_transcription()
+        self.assertIn("Не удалось распознать", self.w.note.text())
+        self.assertEqual(self.w.reply.toPlainText(), "Предыдущий ответ")
+        self.listen_to(7, "Как это сделать?")
+        self.assertEqual(self.w.question.toPlainText(), "Как это сделать?")
+
+    def test_auto_answer_and_follow_up(self):
+        w = self.w
+        self.assertTrue(w.auto.isChecked())
+        self.assertFalse(w.live)
+        w.listen.click()
+        self.listen_to(1, "На прошлом проекте вы не уложились в срок.")
+        self.assertIsNone(w.worker.pending)
+        self.listen_to(3, "Что вы сделали бы в такой ситуации?")
+        self.assertIn("не уложились", w.worker.pending[1])
+        self.assertEqual(w.question.toPlainText(), "Что вы сделали бы в такой ситуации?")
+        first = w.ident
+        w.received(first, "piece", "Оценю задержку.")
+        self.listen_to(5, "Хорошо, спасибо.")
+        self.listen_to(7, "Что вы сделали бы в такой ситуации?")
+        self.assertEqual(first, w.ident)
+        self.assertEqual(w.reply.toPlainText(), "Оценю задержку.")
+        self.listen_to(9, "А в чём минус?")
+        self.assertIn("в такой ситуации", w.worker.pending[1])
+        self.assertTrue(w.worker.pending[1].endswith("А в чём минус?"))
+        self.assertGreater(w.ident, first)
+        w.received(first, "piece", "late")
+        self.assertFalse(w.reply.toPlainText())
+        w.listen.click()
+        self.assertFalse(w.busy)
+        self.assertFalse(w.dialogue.turns)
+        self.assertIsNone(w.worker.pending)
+
+    def test_manual_edit_survives_automatic_transcription(self):
+        self.w.listen.click()
+        self.w.question.insertPlainText("Моя правка")
+        self.listen_to(2, "Расскажите о себе")
+        self.assertEqual(self.w.question.toPlainText(), "Моя правка")
+        self.assertIsNone(self.w.worker.pending)
+        self.w.manual.click()
+        self.w.received(self.w.ident, "done", "")
+        self.listen_to(5, "Зачем нужен Docker?")
+        self.assertEqual(self.w.question.toPlainText(), "Зачем нужен Docker?")
+
+    def test_pending_speech_cannot_cross_user_actions(self):
+        w = self.w
+        w.listen.click()
+        for action in (w.listen, w.cancel, w.auto, w.ask, w.stop):
+            serial = w.transcriber.enqueue(1, b"wav", False)
+            w.recognizing = serial
+            w.enable_actions()
+            action.click()
+            if not w.live:
+                w.listen.click()
+            if not w.auto.isChecked():
+                w.auto.click()
+            w.heard(serial, 1, "Как это работает?", False)
+            self.assertFalse(w.question.toPlainText())
+            self.assertFalse(w.dialogue.turns)
+
+    def test_switch_to_manual(self):
+        self.w.listen.click()
+        self.w.auto.click()
+        with patch.object(self.w.segments, "feed") as feed:
+            self.w.tick()
+            feed.assert_not_called()
+        self.w.audio.buffer.question.return_value = b"speech"
+        self.w.ask.click()
+        self.assertEqual(self.w.worker.pending[1], b"speech")
 
     def test_hotkeys_and_supersession(self):
         self.assertFalse(self.w.live)
