@@ -1,0 +1,317 @@
+import ctypes
+import sys
+import time
+
+from PySide6.QtCore import QLockFile, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from .audio import Loopback, outputs
+from .engines import LOCAL
+from .hotkeys import Hotkeys
+from .session import Session
+from .ui import icon, INK
+from .window import Window
+
+DEFAULT_NOTE = "Микрофон выключен  ·  Обработка на компьютере"
+
+
+class Assistant(Window):
+    def __init__(self):
+        super().__init__()
+        self.audio = None
+        self.live = self.testing = self.loaded = self.busy = False
+        self.closing = False
+        self.ident = 0
+        self.worker = Session()
+        self.worker.status.connect(self.status.setText)
+        self.worker.ready.connect(self.on_ready)
+        self.worker.failed.connect(self.on_failed)
+        self.worker.update.connect(self.received)
+        self.hotkeys = Hotkeys(self, (self.by_audio, self.toggle, self.abort))
+        self.keys.clicked.connect(self.configure)
+        self.pin.clicked.connect(self.set_pinned)
+        self.listen.clicked.connect(self.toggle)
+        self.stop.clicked.connect(self.reset)
+        self.demo.clicked.connect(self.example)
+        self.cancel.clicked.connect(self.abort)
+        self.ask.clicked.connect(self.by_audio)
+        self.manual.clicked.connect(self.by_text)
+        self.copy.clicked.connect(self.copy_answer)
+        self.refresh.clicked.connect(self.scan)
+        self.devices.currentIndexChanged.connect(self.device_changed)
+        self.question.textChanged.connect(self.enable_actions)
+        self.question.submitted.connect(self.by_text)
+        QShortcut(QKeySequence("Escape"), self, activated=self.abort)
+        self.poll = QTimer(self, interval=50)
+        self.poll.timeout.connect(self.tick)
+        self.scan()
+        self.update_keys()
+        self.worker.start()
+
+    def nativeEvent(self, event_type, message):
+        if hasattr(self, "hotkeys") and self.hotkeys.dispatch(message):
+            return True, 0
+        return super().nativeEvent(event_type, message)
+
+    def configure(self):
+        self.hotkeys.configure()
+        self.update_keys()
+
+    def set_pinned(self, pinned):
+        # Preserve the HWND holding RegisterHotKey registrations.
+        ok = ctypes.windll.user32.SetWindowPos(
+            ctypes.c_void_p(int(self.winId())), ctypes.c_void_p(-1 if pinned else -2),
+            0, 0, 0, 0, 0x0013)  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        if not ok:
+            self.pin.setChecked(not pinned)
+            self.note.setText("Не удалось изменить закрепление окна.")
+
+    def update_keys(self):
+        answer, pause, cancel = self.hotkeys.names
+        self.ask.setText("Ответить по звуку    " + answer)
+        self.listen.setToolTip("Слушать / пауза   " + pause)
+        self.cancel.setToolTip("Отменить запрос   " + cancel)
+        self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\nОтмена   {cancel}")
+        if self.hotkeys.conflict:
+            self.note.setText("Часть клавиш занята. Проверьте замены в меню клавиатуры.")
+
+    def scan(self):
+        previous = self.devices.currentText()
+        self.device_changed()
+        self.devices.blockSignals(True)
+        self.devices.clear()
+        try:
+            if self.audio:
+                self.audio.close()
+            self.audio = Loopback()
+            for device in outputs(self.audio.api):
+                self.devices.addItem(icon("headset"), device.name, device)
+            if previous:
+                self.devices.setCurrentText(previous)
+        except (OSError, ValueError, LookupError):
+            self.devices.clear()
+        finally:
+            self.devices.blockSignals(False)
+        self.devices.setPlaceholderText("Выход звука не найден")
+        if not self.devices.count():
+            self.note.setText("Подключите наушники и обновите список. Ввод текста доступен.")
+        self.enable_actions()
+
+    def device_changed(self):
+        self.devices.setToolTip(self.devices.currentText())
+        if self.live:
+            self.pause()
+            self.note.setText("Устройство изменилось. Нажмите «Слушать» для нового захвата.")
+        else:
+            self.note.setText(DEFAULT_NOTE)
+        self.enable_actions()
+
+    def enable_actions(self):
+        device = self.devices.currentData()
+        self.listen.setEnabled(bool(device) and not self.testing)
+        self.stop.setEnabled(self.live or self.busy or bool(self.question.toPlainText() or self.reply.toPlainText()))
+        self.cancel.setEnabled(self.busy or self.testing)
+        self.demo.setEnabled(self.loaded and not self.live and not self.busy and
+                             device is not None and device.playback is not None)
+        self.ask.setEnabled(self.live and self.loaded and not self.testing)
+        self.manual.setEnabled(self.loaded and not self.testing and bool(self.question.toPlainText().strip()))
+        self.copy.setEnabled(bool(self.reply.toPlainText()))
+
+    def on_ready(self):
+        self.loaded = True
+        self.status.setText("●  Модели готовы")
+        self.enable_actions()
+
+    def on_failed(self, error):
+        self.loaded = self.busy = False
+        self.status.setText("Модели недоступны")
+        self.note.setText(error)
+        self.enable_actions()
+
+    def toggle(self):
+        if self.testing or not self.devices.currentData():
+            return
+        if self.live:
+            self.pause()
+            return
+        try:
+            self.audio.start(self.devices.currentData())
+        except (ValueError, OSError):
+            self.disconnected()
+            return
+        self.live = True
+        self.mode.setText("Слушаю")
+        self.question.setPlaceholderText("После вопроса нажмите «Ответить по звуку».")
+        self.reply.setPlaceholderText("Здесь появится подсказка по последней реплике.")
+        self.listen.setText("Пауза")
+        self.listen.setIcon(icon("pause", INK))
+        self.note.setText("После вопроса нажмите «Ответить по звуку». В памяти последние 10 секунд.")
+        self.enable_actions()
+        self.poll.start()
+
+    def pause(self):
+        self.poll.stop()
+        self.live = self.testing = False
+        try:
+            if self.audio:
+                self.audio.stop()
+        except OSError:
+            pass
+        self.meter.samples.clear()
+        self.meter.update()
+        self.mode.setText("Пауза")
+        self.question.setPlaceholderText("Нажмите «Слушать» или введите вопрос здесь…")
+        self.reply.setPlaceholderText("Здесь появится ответ. Для проверки нажмите «Пробный вопрос».")
+        self.listen.setText("Слушать")
+        self.listen.setIcon(icon("play", INK))
+        self.note.setText("Захват на паузе. Буфер очищен.")
+        self.enable_actions()
+
+    def disconnected(self):
+        self.pause()
+        self.mode.setText("Нет связи")
+        self.note.setText("Выход недоступен. Обновите список устройств и выберите наушники.")
+
+    def example(self):
+        if not self.demo.isEnabled():
+            return
+        self.toggle()
+        if not self.live:
+            return
+        self.testing = True
+        self.end_demo = None
+        self.demo_start = time.monotonic()
+        self.mode.setText("Проверка")
+        self.note.setText("Играет пример. После вопроса захват остановится автоматически.")
+        self.enable_actions()
+        try:
+            self.audio.play_example(self.devices.currentData(), LOCAL / "audio/04.wav")
+        except (OSError, ValueError):
+            self.pause()
+            self.note.setText("Не удалось воспроизвести пример. Проверьте выход и запись 04.wav.")
+
+    def tick(self):
+        try:
+            if not self.audio.active():
+                self.disconnected()
+                return
+            self.meter.push(self.audio.buffer.level())
+            if self.testing:
+                now = time.monotonic()
+                if now - self.demo_start > 10:
+                    self.disconnected()
+                elif not self.audio.player.is_active():
+                    if self.end_demo is None:
+                        self.end_demo = now + .35
+                    elif now >= self.end_demo:
+                        sound = self.audio.buffer.question()
+                        self.pause()
+                        self.send_audio(sound)
+        except OSError:
+            self.disconnected()
+
+    def by_audio(self):
+        if self.ask.isEnabled():
+            self.send_audio(self.audio.buffer.question())
+        elif not self.testing:
+            self.note.setText("Нажмите «Слушать» и дождитесь готовности моделей.")
+
+    def send_audio(self, sound):
+        if not sound:
+            self.note.setText("Нет недавней речи. Проверьте выход и нажмите сразу после вопроса.")
+            return
+        self.question.clear()
+        self.submit(sound)
+
+    def by_text(self):
+        if self.manual.isEnabled():
+            text = self.question.toPlainText().strip()
+            if len(text) > 1600:
+                self.note.setText("Сократите вопрос до 1600 символов.")
+                return
+            self.submit(text)
+
+    def submit(self, content):
+        self.busy = True
+        self.reply.clear()
+        self.started = time.monotonic()
+        self.ident = self.worker.replace(content)
+        self.timing.setText("Распознаю…" if isinstance(content, bytes) else "Готовлю ответ…")
+        self.note.setText("Повторный запрос заменит текущий.")
+        self.enable_actions()
+
+    def received(self, ident, kind, value):
+        if self.closing or self.ident != ident or not self.busy:
+            return
+        if kind == "question":
+            self.question.setPlainText(value)
+            self.timing.setText("Готовлю ответ…")
+        elif kind == "piece":
+            if self.reply.document().isEmpty():
+                self.timing.setText("Печатаю…")
+                self.copy.setEnabled(True)
+            cursor = self.reply.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            cursor.insertText(value)
+        else:
+            self.busy = False
+            self.timing.setText(f"{time.monotonic() - self.started:.1f} с".replace(".", ",") if kind == "done" else "")
+            self.note.setText(value if kind == "error" else "Уточните вопрос в поле выше и нажмите «По тексту» для нового ответа.")
+            self.enable_actions()
+
+    def copy_answer(self):
+        QApplication.clipboard().setText(self.reply.toPlainText())
+        self.note.setText("Подсказка скопирована.")
+
+    def abort(self):
+        if self.testing:
+            self.pause()
+        elif not self.busy:
+            return
+        self.ident = self.worker.replace()
+        self.busy = False
+        self.timing.clear()
+        self.reply.clear()
+        self.note.setText("Запрос отменён.")
+        self.enable_actions()
+
+    def reset(self):
+        self.abort()
+        self.pause()
+        self.mode.setText("Остановлено")
+        self.timing.clear()
+        self.question.clear()
+        self.reply.clear()
+        self.note.setText(DEFAULT_NOTE)
+        self.enable_actions()
+
+    def closeEvent(self, event):
+        self.closing = True
+        self.hotkeys.clear()
+        self.worker.stop()
+        self.poll.stop()
+        if self.audio:
+            self.audio.close()
+            self.audio = None
+        self.hide()
+        self.worker.wait()
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setApplicationName("Реплика")
+    LOCAL.mkdir(exist_ok=True)
+    lock = QLockFile(str(LOCAL / "live.lock"))
+    if not lock.tryLock(0):
+        QMessageBox.information(None, "Реплика", "Приложение уже запущено. Откройте его на панели задач.")
+        return 0
+    window = Assistant()
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
