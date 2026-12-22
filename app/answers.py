@@ -20,11 +20,11 @@ BASELINE = (
 )
 
 
-def stream_answer(url, text, instructions=INSTRUCTIONS):
+def stream_answer(url, text, instructions=INSTRUCTIONS, max_tokens=160):
     """Yield visible answer fragments and their monotonic timestamps."""
     data = {
         "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": text}],
-        "stream": True, "temperature": 0.0, "seed": 42, "max_tokens": 160,
+        "stream": True, "temperature": 0.0, "seed": 42, "max_tokens": max_tokens,
         "cache_prompt": False,
     }
     request = Request(url + "/v1/chat/completions", json.dumps(data).encode(),

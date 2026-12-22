@@ -19,13 +19,14 @@ SESSION_KEY = secrets.token_urlsafe(32)
 
 
 @contextmanager
-def serving(exe, model, args):
+def serving(exe, model, args, *, shutdown=None):
     """Run only on loopback. Keep temporary model logs out of the repository."""
     for path in (exe, model):
         if not path.is_file():
             raise FileNotFoundError(path)
     LOCAL.mkdir(exist_ok=True)
-    log_path = LOCAL / (exe.stem + ".log")
+    # Interactive sessions must not persist engine diagnostics or transcripts.
+    log_path = LOCAL / (exe.stem + ".log") if shutdown is None else Path(os.devnull)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -35,9 +36,11 @@ def serving(exe, model, args):
         started = time.perf_counter()
         proc = subprocess.Popen(command, cwd=exe.parent, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT,
-                                creationflags=0 if sys.stdin.isatty() else subprocess.CREATE_NO_WINDOW)
+                                creationflags=0 if sys.stdin and sys.stdin.isatty() else subprocess.CREATE_NO_WINDOW)
         try:
             while time.perf_counter() - started < 90:
+                if shutdown is not None and shutdown.is_set():
+                    raise InterruptedError()
                 if proc.poll() is not None:
                     raise RuntimeError(f"{exe.name} exited ({proc.returncode}). See {log_path}")
                 try:
@@ -60,18 +63,18 @@ def serving(exe, model, args):
             proc.wait(timeout=10)
 
 
-def speech_engine(size, threads=6, audio_ctx=0):
+def speech_engine(size, threads=6, audio_ctx=0, shutdown=None):
     if size not in ("base", "small"):
         raise ValueError(size)
     return serving(WHISPER, MODELS / f"ggml-{size}.bin",
                    ["-l", "ru", "-ng", "-t", str(threads), "-nt", "-nf",
-                    "-bo", "1", "-bs", "1", "-ac", str(audio_ctx)])
+                    "-bo", "1", "-bs", "1", "-ac", str(audio_ctx)], shutdown=shutdown)
 
 
-def answer_engine():
+def answer_engine(shutdown=None):
     devices = subprocess.check_output([LLAMA, "--list-devices"], stderr=subprocess.STDOUT,
                                       creationflags=subprocess.CREATE_NO_WINDOW, text=True,
-                                      encoding="utf-8", errors="replace")
+                                      encoding="utf-8", errors="replace", timeout=15)
     device = next((line.split(":")[0].strip() for line in devices.splitlines()
                    if "NVIDIA" in line and line.strip().startswith("Vulkan")), None)
     if not device:
@@ -79,4 +82,5 @@ def answer_engine():
     return serving(LLAMA, MODELS / "Qwen3-4B-Q4_K_M.gguf",
                    ["--device", device, "-ngl", "99", "-c", "2048", "-np", "1",
                     "-b", "256", "-ub", "128", "--no-ui", "--offline",
-                    "--cache-ram", "0", "--reasoning", "off", "--api-key", SESSION_KEY])
+                    "--cache-ram", "0", "--reasoning", "off", "--api-key", SESSION_KEY],
+                   shutdown=shutdown)
