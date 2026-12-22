@@ -1,0 +1,82 @@
+"""Short-lived local model processes for the benchmark."""
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+HOME = Path(os.environ.get("INTERVIEW_HOME", "D:/InterviewAssistant"))
+MODELS = HOME / "models"
+WHISPER = HOME / "bin/whisper/Release/whisper-server.exe"
+LLAMA = HOME / "bin/llama/llama-server.exe"
+LOCAL = Path(__file__).resolve().parents[1] / ".local"
+HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+SESSION_KEY = secrets.token_urlsafe(32)
+
+
+@contextmanager
+def serving(exe, model, args):
+    """Run only on loopback. Keep temporary model logs out of the repository."""
+    for path in (exe, model):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    LOCAL.mkdir(exist_ok=True)
+    log_path = LOCAL / (exe.stem + ".log")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    command = [exe, "-m", model, "--host", "127.0.0.1", "--port", str(port), *args]
+    with log_path.open("wb") as log:
+        started = time.perf_counter()
+        proc = subprocess.Popen(command, cwd=exe.parent, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT,
+                                creationflags=0 if sys.stdin.isatty() else subprocess.CREATE_NO_WINDOW)
+        try:
+            while time.perf_counter() - started < 90:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"{exe.name} exited ({proc.returncode}). See {log_path}")
+                try:
+                    with HTTP.open(url + "/health", timeout=1) as resp:
+                        if resp.status == 200:
+                            break
+                except urllib.error.HTTPError as error:
+                    # Several versions of whisper-server only expose /inference.
+                    if error.code == 404 and exe == WHISPER:
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.06)
+            else:
+                raise TimeoutError(f"{exe.name} not ready. See {log_path}")
+            yield url, proc, round(time.perf_counter() - started, 3)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
+
+def speech_engine(size, threads=6, audio_ctx=0):
+    if size not in ("base", "small"):
+        raise ValueError(size)
+    return serving(WHISPER, MODELS / f"ggml-{size}.bin",
+                   ["-l", "ru", "-ng", "-t", str(threads), "-nt", "-nf",
+                    "-bo", "1", "-bs", "1", "-ac", str(audio_ctx)])
+
+
+def answer_engine():
+    devices = subprocess.check_output([LLAMA, "--list-devices"], stderr=subprocess.STDOUT,
+                                      creationflags=subprocess.CREATE_NO_WINDOW, text=True,
+                                      encoding="utf-8", errors="replace")
+    device = next((line.split(":")[0].strip() for line in devices.splitlines()
+                   if "NVIDIA" in line and line.strip().startswith("Vulkan")), None)
+    if not device:
+        raise RuntimeError(f"NVIDIA Vulkan device missing. {devices}")
+    return serving(LLAMA, MODELS / "Qwen3-4B-Q4_K_M.gguf",
+                   ["--device", device, "-ngl", "99", "-c", "2048", "-np", "1",
+                    "-b", "256", "-ub", "128", "--no-ui", "--offline",
+                    "--cache-ram", "0", "--reasoning", "off", "--api-key", SESSION_KEY])
