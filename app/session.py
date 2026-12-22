@@ -1,12 +1,19 @@
 import threading
 from collections import deque
+from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
-from .answers import SERIES_INSTRUCTIONS, stream_answer
+from .answers import CONTEXT_INSTRUCTIONS, INSTRUCTIONS, SERIES_INSTRUCTIONS, stream_answer
 from .engines import LOCAL, answer_engine, speech_engine
 from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
+
+
+@dataclass(frozen=True)
+class SpokenQuestion:
+    audio: bytes
+    context: str
 
 
 class Session(QThread):
@@ -109,6 +116,9 @@ class Session(QThread):
             return recognize(stt or self.stt_url, audio, IT_TERMS)
 
     def respond(self, ident, content, stt, llm, use_russian=False):
+        context = ""
+        if isinstance(content, SpokenQuestion):
+            context, content = content.context, content.audio
         if isinstance(content, bytes):
             content = self.transcribe(content, use_russian, stt)
             if ident != self.current:
@@ -117,12 +127,13 @@ class Session(QThread):
                 self.update.emit(ident, "error", "Речь не распознана. Проверьте устройство и громкость.")
                 return
             self.update.emit(ident, "question", content)
-        group = content if isinstance(content, QuestionGroup) else QuestionGroup(question_parts(content))
-        if len(group.parts) > 1:
-            answer = stream_answer(llm, group.prompt, instructions=SERIES_INSTRUCTIONS,
-                                   max_tokens=min(640, 120 * len(group.parts)))
-        else:
-            answer = stream_answer(llm, group.prompt)
+        group = content if isinstance(content, QuestionGroup) else QuestionGroup(question_parts(content), context)
+        multiple = len(group.parts) > 1
+        instructions = SERIES_INSTRUCTIONS if multiple else INSTRUCTIONS
+        if "Кандидат — " in group.context:
+            instructions += CONTEXT_INSTRUCTIONS
+        answer = stream_answer(llm, group.prompt, instructions=instructions,
+                               max_tokens=min(640, 120 * len(group.parts)) if multiple else 160)
         for _, piece in answer:
             if ident != self.current:
                 return
@@ -134,6 +145,7 @@ class Session(QThread):
 class Transcriber(QThread):
     """Keep listening during generation. A comment must not interrupt an answer."""
     result = Signal(int, float, float, str, bool)
+    own_result = Signal(int, float, str, bool)
 
     def __init__(self, session):
         super().__init__()
@@ -143,11 +155,12 @@ class Transcriber(QThread):
         self.closed = False
         self.serial = 0
         self.discarded = 0
+        self.mic_discarded = 0
 
-    def enqueue(self, started, stamp, audio, use_russian):
+    def enqueue(self, started, stamp, audio, use_russian, *, microphone=False):
         with self.changed:
             self.serial += 1
-            self.queue.append((self.serial, started, stamp, audio, use_russian))
+            self.queue.append((self.serial, started, stamp, audio, use_russian, microphone))
             self.changed.notify()
             return self.serial
 
@@ -155,6 +168,11 @@ class Transcriber(QThread):
         with self.changed:
             self.discarded = self.serial
             self.queue.clear()
+
+    def clear_mic(self):
+        with self.changed:
+            self.mic_discarded = self.serial
+            self.queue = deque((item for item in self.queue if not item[-1]), maxlen=self.queue.maxlen)
 
     def stop(self):
         with self.changed:
@@ -168,13 +186,16 @@ class Transcriber(QThread):
                 self.changed.wait_for(lambda: self.queue or self.closed)
                 if self.closed:
                     return
-                serial, started, stamp, audio, use_russian = self.queue.popleft()
+                serial, started, stamp, audio, use_russian, microphone = self.queue.popleft()
             try:
                 text = self.session.transcribe(audio, use_russian)
+                failed = False
             except Exception:
-                self.result.emit(serial, started, stamp, "", True)
-            else:
-                self.result.emit(serial, started, stamp, text, False)
-                del text
+                text, failed = "", True
             finally:
                 del audio
+            if microphone:
+                self.own_result.emit(serial, stamp, text, failed)
+            else:
+                self.result.emit(serial, started, stamp, text, failed)
+            del text

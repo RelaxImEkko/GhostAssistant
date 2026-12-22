@@ -3,22 +3,23 @@ import sys
 import time
 
 from PySide6.QtCore import QLockFile, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .audio import Loopback, outputs
 from .buffer import MIN_RMS
 from .engines import LOCAL
 from .hotkeys import Hotkeys
-from .questions import Dialogue, question_parts
+from .microphone import VoiceInput
+from .questions import Dialogue, QuestionGroup, question_parts
 from .segments import Segmenter
-from .session import Session, Transcriber
+from .session import Session, SpokenQuestion, Transcriber
 from .ui import icon, INK
 from .window import Window
 
-DEFAULT_NOTE = "Микрофон выключен  ·  Обработка на компьютере"
-AUTO_NOTE = "Если вопрос пропущен, нажмите «Ответить по звуку»."
-MANUAL_NOTE = "После вопроса нажмите «Ответить по звуку». В памяти последние 10 секунд."
+DEFAULT_NOTE = "Диалог хранится в памяти до остановки сеанса"
+AUTO_NOTE = "Если вопрос пропущен, нажмите «По звуку»."
+MANUAL_NOTE = "После вопроса нажмите «По звуку». В памяти последние 10 секунд."
 ANSWER_PAUSE = 1.0  # From last voice frame, including VAD and transcription time.
 
 
@@ -37,6 +38,9 @@ class Assistant(Window):
         self.worker = Session()
         self.transcriber = Transcriber(self.worker)
         self.transcriber.result.connect(self.heard)
+        self.voice = VoiceInput(self.microphones, self.mic_meter, self.mic_status, self.transcriber, self.dialogue)
+        self.voice.warning.connect(self.note.setText)
+        self.microphones.currentIndexChanged.connect(self.microphone_changed)
         self.worker.status.connect(self.status.setText)
         self.worker.ready.connect(self.on_ready)
         self.worker.failed.connect(self.on_failed)
@@ -51,7 +55,8 @@ class Assistant(Window):
         self.cancel.clicked.connect(self.abort)
         self.ask.clicked.connect(self.by_audio)
         self.manual.clicked.connect(self.by_text)
-        self.copy.clicked.connect(self.copy_answer)
+        self.chat.copy.connect(self.copy_answer)
+        self.chat.edit.connect(self.edit_question)
         self.refresh.clicked.connect(self.scan)
         self.devices.currentIndexChanged.connect(self.device_changed)
         self.question.textChanged.connect(self.question_changed)
@@ -87,7 +92,7 @@ class Assistant(Window):
 
     def update_keys(self):
         answer, pause, cancel = self.hotkeys.names
-        self.ask.setText("Ответить по звуку    " + answer)
+        self.ask.setToolTip("Ответить по звуку   " + answer)
         self.listen.setToolTip("Слушать / пауза   " + pause)
         self.cancel.setToolTip("Отменить запрос   " + cancel)
         self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\nОтмена   {cancel}")
@@ -111,6 +116,11 @@ class Assistant(Window):
             self.devices.clear()
         finally:
             self.devices.blockSignals(False)
+        if self.audio:
+            try:
+                self.voice.refresh(self.audio)
+            except (OSError, ValueError, LookupError):
+                self.note.setText("Не удалось получить список микрофонов.")
         self.devices.setPlaceholderText("Выход звука не найден")
         if not self.devices.count():
             self.note.setText("Подключите наушники и обновите список. Ввод текста доступен.")
@@ -125,24 +135,33 @@ class Assistant(Window):
             self.note.setText(DEFAULT_NOTE)
         self.enable_actions()
 
+    def microphone_changed(self):
+        self.voice.stop(self.audio)
+        self.dialogue.clear()
+        if self.live and not self.testing:
+            self.voice.start(self.audio)
+        elif self.microphones.currentData():
+            self.note.setText("Микрофон включится вместе с «Слушать». Ваша речь нужна только для контекста.")
+        else:
+            self.note.setText(DEFAULT_NOTE)
+
     def question_changed(self):
-        count = len(question_parts(self.question.toPlainText()))
-        self.question_title.setText(f"Вопросы · {count}" if count > 1 else "Вопрос")
-        self.question.setFixedHeight(min(140, max(87, 30 + 22 * count)))
+        lines = self.question.document().lineCount()
+        self.question.setFixedHeight(min(108, max(50, 26 + 22 * lines)))
         self.enable_actions()
 
     def enable_actions(self):
         device = self.devices.currentData()
         self.listen.setEnabled(bool(device) and not self.testing and self.loaded)
-        self.stop.setEnabled(self.live or self.busy or bool(self.question.toPlainText() or self.reply.toPlainText()))
+        self.stop.setEnabled(self.live or self.busy or bool(self.question.toPlainText() or self.chat.items))
         self.cancel.setEnabled(self.busy or self.testing or self.recognizing is not None or self.waiting is not None)
         self.auto.setEnabled(not self.testing)
+        self.microphones.setEnabled(not self.testing and self.microphones.count() > 1)
         self.recognizer.setEnabled(self.loaded and not self.testing and self.worker.russian is not None)
         self.demo.setEnabled(self.loaded and not self.live and not self.busy and
                              device is not None and device.playback is not None)
         self.ask.setEnabled(self.live and self.loaded and not self.testing)
         self.manual.setEnabled(self.loaded and not self.testing and bool(self.question.toPlainText().strip()))
-        self.copy.setEnabled(bool(self.reply.toPlainText()))
 
     def on_ready(self):
         self.loaded = True
@@ -160,7 +179,7 @@ class Assistant(Window):
         self.note.setText(error)
         self.enable_actions()
 
-    def toggle(self):
+    def toggle(self, *, demo=False):
         if not self.listen.isEnabled():
             return
         if self.live:
@@ -173,20 +192,16 @@ class Assistant(Window):
             return
         self.live = True
         self.mode.setText("Слушаю")
-        self.reply.setPlaceholderText("Здесь появится ответ на вопросы собеседника.")
         self.listen.setText("Пауза")
         self.listen.setIcon(icon("pause", INK))
         self.listening_hint()
+        if not demo:
+            self.voice.start(self.audio)
         self.enable_actions()
         self.poll.start()
 
     def listening_hint(self):
-        if self.auto.isChecked():
-            self.question.setPlaceholderText("Слушаю. Вопрос собеседника появится здесь автоматически.")
-            self.note.setText(AUTO_NOTE)
-        else:
-            self.question.setPlaceholderText("После вопроса нажмите «Ответить по звуку».")
-            self.note.setText(MANUAL_NOTE)
+        self.note.setText(AUTO_NOTE if self.auto.isChecked() else MANUAL_NOTE)
 
     def discard_speech(self):
         self.transcriber.clear()
@@ -218,6 +233,7 @@ class Assistant(Window):
             self.abort()
         self.poll.stop()
         self.live = self.testing = False
+        self.voice.stop(self.audio)
         try:
             if self.audio:
                 self.audio.stop()
@@ -228,8 +244,6 @@ class Assistant(Window):
         self.meter.samples.clear()
         self.meter.update()
         self.mode.setText("Пауза")
-        self.question.setPlaceholderText("Нажмите «Слушать» или введите вопрос здесь…")
-        self.reply.setPlaceholderText("Здесь появится ответ. Для проверки нажмите «Пробный вопрос».")
         self.listen.setText("Слушать")
         self.listen.setIcon(icon("play", INK))
         self.note.setText("Захват на паузе. Буфер очищен.")
@@ -243,7 +257,7 @@ class Assistant(Window):
     def example(self):
         if not self.demo.isEnabled():
             return
-        self.toggle()
+        self.toggle(demo=True)
         if not self.live:
             return
         self.testing = True
@@ -267,6 +281,8 @@ class Assistant(Window):
             self.meter.push(self.audio.buffer.level())
             frames = self.audio.buffer.drain()
             now = time.monotonic()
+            self.dialogue.expire(now)
+            self.voice.poll(self.audio, now)
             if self.testing:
                 if now - self.demo_start > 10:
                     self.disconnected()
@@ -278,7 +294,6 @@ class Assistant(Window):
                         self.pause()
                         self.send_audio(sound)
             elif self.auto.isChecked() and not self.tail.isActive():
-                self.dialogue.expire(now)
                 for started, stamp, audio in self.segments.feed(frames, now):
                     self.recognizing = self.transcriber.enqueue(started, stamp, audio, self.recognizer.currentData())
                     self.enable_actions()
@@ -302,18 +317,21 @@ class Assistant(Window):
         if failed:
             self.note.setText("Не удалось распознать фразу. Попробуйте сменить режим распознавания.")
             return
-        if self.question.document().isModified() and self.question.toPlainText().strip():
-            self.note.setText("Вопрос редактируется. Нажмите «По тексту» или очистите поле для автоответа.")
+        if self.question.toPlainText().strip():
+            self.note.setText("Черновик открыт. Отправьте его или очистите для автоответа.")
             return
+        previous = self.dialogue.series
         group = self.dialogue.hear(stamp, text, started=started)
         if group is None:
             return
+        unfinished = self.waiting is not None or (self.busy and self.automatic_request)
         if self.busy:
             self.ident = self.worker.replace()
             self.busy = False
         self.waiting = (stamp, group)
-        self.question.setPlainText(group.text)
-        self.reply.clear()
+        extend = (unfinished and previous is not None and len(group.parts) > len(previous.parts)
+                  and group.parts[:len(previous.parts)] == previous.parts and self.chat.question == previous.text)
+        self.chat.begin(group.text, extend=extend)
         self.timing.setText("Жду продолжения…")
         self.enable_actions()
         self.send_when_quiet(time.monotonic())
@@ -325,7 +343,7 @@ class Assistant(Window):
         if now - stamp < ANSWER_PAUSE:
             return
         self.waiting = None
-        if self.question.toPlainText() != group.text:
+        if self.question.toPlainText().strip():
             self.timing.clear()
             self.enable_actions()
             return
@@ -356,8 +374,8 @@ class Assistant(Window):
             self.abort()
             self.note.setText("Нет недавней речи. Проверьте выход и нажмите сразу после вопроса.")
             return
-        self.question.clear()
-        self.submit(sound)
+        context = self.dialogue.background(True) if self.voice.active else ""
+        self.submit(SpokenQuestion(sound, context) if context else sound)
 
     def by_text(self):
         if self.manual.isEnabled():
@@ -366,19 +384,20 @@ class Assistant(Window):
                 self.note.setText("Сократите вопрос до 1600 символов.")
                 return
             self.discard_speech()
-            self.question.document().setModified(False)
-            if self.live and self.auto.isChecked():
+            self.question.clear()
+            self.chat.begin(text)
+            context = self.dialogue.background(True) if self.voice.active else ""
+            if self.live:
                 self.dialogue.remember(time.monotonic(), text)
-            self.submit(text)
+            self.submit(QuestionGroup(question_parts(text), context) if context else text)
 
     def submit(self, content, automatic=False):
         self.tail.stop()
         self.automatic_request = automatic
         self.busy = True
-        self.reply.clear()
         self.started = time.monotonic()
         self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData())
-        self.timing.setText("Распознаю…" if isinstance(content, bytes) else "Готовлю ответ…")
+        self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
         self.enable_actions()
 
@@ -386,17 +405,14 @@ class Assistant(Window):
         if self.closing or self.ident != ident or not self.busy:
             return
         if kind == "question":
-            self.question.setPlainText(value)
-            if self.live and self.auto.isChecked():
+            self.chat.begin(value)
+            if self.live:
                 self.dialogue.remember(time.monotonic(), value)
             self.timing.setText("Готовлю ответ…")
         elif kind == "piece":
-            if self.reply.document().isEmpty():
+            if not self.chat.answer:
                 self.timing.setText("Печатаю…")
-                self.copy.setEnabled(True)
-            cursor = self.reply.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            cursor.insertText(value)
+            self.chat.append(value)
         else:
             self.busy = False
             self.timing.setText(f"{time.monotonic() - self.started:.1f} с".replace(".", ",") if kind == "done" else "")
@@ -405,11 +421,19 @@ class Assistant(Window):
             elif self.live and self.auto.isChecked():
                 self.note.setText(AUTO_NOTE)
             else:
-                self.note.setText("Уточните вопрос в поле выше и нажмите «По тексту» для нового ответа.")
+                self.note.setText("Чтобы поправить вопрос, нажмите карандаш рядом с ним.")
             self.enable_actions()
 
-    def copy_answer(self):
-        QApplication.clipboard().setText(self.reply.toPlainText())
+    def edit_question(self, text):
+        if self.question.toPlainText().strip():
+            self.note.setText("Сначала отправьте или очистите черновик.")
+            return
+        self.question.setPlainText(text)
+        self.question.setFocus()
+        self.note.setText("Исправьте вопрос и нажмите Ctrl+Enter. Ответ появится в конце диалога.")
+
+    def copy_answer(self, text):
+        QApplication.clipboard().setText(text)
         self.note.setText("Подсказка скопирована.")
 
     def abort(self):
@@ -427,7 +451,6 @@ class Assistant(Window):
         self.ident = self.worker.replace()
         self.busy = False
         self.timing.clear()
-        self.reply.clear()
         self.note.setText("Запрос отменён.")
         self.enable_actions()
 
@@ -437,7 +460,7 @@ class Assistant(Window):
         self.mode.setText("Остановлено")
         self.timing.clear()
         self.question.clear()
-        self.reply.clear()
+        self.chat.clear()
         self.note.setText(DEFAULT_NOTE)
         self.enable_actions()
 
@@ -445,6 +468,7 @@ class Assistant(Window):
         self.closing = True
         self.tail.stop()
         self.hotkeys.clear()
+        self.voice.stop(self.audio)
         self.transcriber.stop()
         self.worker.stop()
         self.poll.stop()

@@ -3,7 +3,7 @@ import unittest
 import wave
 from unittest.mock import patch
 
-from app.audio import Loopback, Output
+from app.audio import Loopback, Microphone, Output, microphones
 from app.buffer import FRAME, MAX_FRAMES, RecentAudio
 from app.engines import LOCAL
 
@@ -44,6 +44,32 @@ class AudioTests(unittest.TestCase):
 
 
 class LoopbackTests(unittest.TestCase):
+    @patch("app.audio.pa.PyAudio")
+    def test_microphone_has_a_separate_buffer_and_no_fallback(self, factory):
+        source = Loopback()
+        api = source.api
+        api.get_host_api_info_by_type.return_value = {"index": 2, "defaultInputDevice": 1}
+        api.get_device_count.return_value = 2
+        api.get_device_info_by_index.side_effect = lambda i: {
+            "hostApi": 2, "name": str(i), "isLoopbackDevice": i == 0,
+            "maxInputChannels": 1, "defaultSampleRate": 48000}
+        self.assertEqual(microphones(api), [Microphone("1", 1, 1, 48000)])
+        source.start(Output("Speaker", 0, None, 1, 48000))
+        self.assertEqual(api.open.call_count, 1)
+        with self.assertRaises(ValueError):
+            source.start_mic(Microphone("0", 0, 1, 48000))
+        source.start_mic(microphones(api)[0])
+        self.assertEqual(api.open.call_args.kwargs["input_device_index"], 1)
+        receive = api.open.call_args.kwargs["stream_callback"]
+        for _ in range(14):
+            receive(b"\x10\x20" * 960, 960, {}, 0)
+        self.assertTrue(source.mic_buffer.question())
+        self.assertIsNone(source.buffer.question())
+        source.stop()
+        self.assertFalse(source.mic_active())
+        self.assertIsNone(source.mic_buffer.question())
+        source.close()
+
     @patch("app.audio.pa.PyAudio")
     def test_microphone_is_rejected(self, factory):
         source = Loopback()

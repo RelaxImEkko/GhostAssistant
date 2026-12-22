@@ -131,8 +131,10 @@ class Dialogue:
 
     def background(self, include_questions):
         lines = []
+        # Retain short answers even when the next prompt lacks a follow-up word.
+        use_history = include_questions or any(speaker == "Кандидат" for _, speaker, _ in self.turns)
         for _, speaker, words in reversed(self.turns):
-            if speaker == "Вопрос" and not include_questions:
+            if speaker == "Вопрос" and not use_history:
                 break
             lines.append(f"{speaker} — {words}")
         return "\n".join(reversed(lines))[-850:]
@@ -143,13 +145,17 @@ class Dialogue:
         key = normalized(text)
         if not key:
             return None
-        if not microphone and NEW_TOPIC.match(key):
+        if microphone:
+            # Even a one-word answer can resolve the next question. Never classify it.
+            self.series = self.last = None
+            self.turns.append((stamp, "Кандидат", text[-500:]))
+            return None
+        if NEW_TOPIC.match(key):
             self.clear()
-        if microphone or not expects_answer(text):
+        if not expects_answer(text):
             self.series = None
             if len(key.split()) >= 3:
-                speaker = "Кандидат" if microphone else "Собеседник"
-                self.turns.append((stamp, speaker, text[-400:]))
+                self.turns.append((stamp, "Собеседник", text[-400:]))
             return None
         if self.last and key == self.last[0] and stamp - self.last[1] < 6:
             return None

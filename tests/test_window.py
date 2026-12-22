@@ -7,11 +7,11 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from app.audio import Output
+from app.audio import Microphone, Output
 from app.buffer import RecentAudio
 from app.hotkeys import Hotkeys, WM_HOTKEY
 from app.main import Assistant
-from app.session import Session
+from app.session import Session, SpokenQuestion
 from bench.auto import frames
 from bench.prepare import audio_path
 
@@ -24,6 +24,8 @@ class WindowTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(Session, "start"))
         self.enterContext(patch("app.main.Loopback"))
+        self.enterContext(patch("app.microphone.microphones", return_value=[
+            Microphone("Мой микрофон", 4, 1, 48000)]))
         self.enterContext(patch("app.main.outputs", return_value=[
             Output("Наушники", 20, 1, 2, 48000), Output("Колонки", 21, 2, 2, 96000)]))
         self.w = Assistant()
@@ -71,16 +73,148 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(w.automatic_request)
         self.assertTrue(w.busy)
 
+    def test_microphone_utterance_cannot_start_or_interrupt_reply(self):
+        w = self.w
+        w.audio.mic_buffer = RecentAudio()
+        self.assertIsNone(w.microphones.currentData())
+        w.listen.click()
+        w.audio.start_mic.assert_not_called()
+        w.microphones.setCurrentIndex(1)
+        w.audio.start_mic.assert_called_once()
+        self.listen_to(1, "Что вы использовали на проекте?")
+        ident = w.ident
+        w.received(ident, "piece", "Ранее начатая подсказка")
+        recording = list(frames(audio_path(0)))
+        start = time.monotonic() - 1.2 - len(recording) * .02
+        for i, frame in enumerate(recording):
+            w.audio.mic_buffer.add(frame, start + i * .02)
+        with patch.object(w.worker, "transcribe", return_value="Как настроить Redis?") as stt:
+            w.tick()
+            deadline = time.monotonic() + 2
+            while w.voice.last is None and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.005)
+            stt.assert_called_once()
+        self.assertIsNotNone(w.voice.last)
+        self.assertEqual(w.ident, ident)
+        self.assertEqual(w.chat.answer, "Ранее начатая подсказка")
+        self.assertEqual(len(w.chat.items), 2)
+        self.assertTrue(w.busy)
+        w.received(ident, "done", "")
+        self.listen_to(9, "Почему именно он?")
+        group = w.worker.pending[1]
+        self.assertEqual(group.parts, ("Почему именно он?",))
+        self.assertIn("Кандидат — Как настроить Redis?", group.context)
+        self.assertNotIn("Redis", w.chat.question)
+        self.assertEqual(len(w.chat.items), 3)
+        w.listen.click()
+        self.assertFalse(w.voice.active)
+        self.assertFalse(w.dialogue.turns)
+        self.assertEqual(len(w.chat.items), 3)
+        w.stop.click()
+        self.assertFalse(w.chat.items)
+
+    def test_microphone_error_keeps_playback_and_blocks_late_results(self):
+        w = self.w
+        w.microphones.setCurrentIndex(1)
+        w.audio.start_mic.assert_not_called()
+        w.listen.click()
+        w.audio.mic_active.return_value = False
+        w.tick()
+        self.assertTrue(w.live)
+        self.assertFalse(w.voice.active)
+        self.assertIsNone(w.microphones.currentData())
+        w.voice.heard(20, time.monotonic(), "Что такое SQL?", False)
+        self.assertFalse(w.dialogue.turns)
+        self.assertIsNone(w.worker.pending)
+        w.audio.start_mic.side_effect = OSError()
+        w.microphones.setCurrentIndex(1)
+        self.assertTrue(w.live)
+        self.assertFalse(w.voice.active)
+        self.assertIn("недоступен", w.note.text())
+
+    def test_demo_never_opens_microphone(self):
+        w = self.w
+        w.microphones.setCurrentIndex(1)
+        w.demo.click()
+        self.assertTrue(w.testing)
+        w.audio.start_mic.assert_not_called()
+        w.cancel.click()
+        self.assertFalse(w.live)
+
+    def test_late_mic_result_is_ignored_even_after_reenable(self):
+        w = self.w
+        w.microphones.setCurrentIndex(1)
+        w.listen.click()
+        serial = w.transcriber.enqueue(1, 2, b"wav", True, microphone=True)
+        w.microphones.setCurrentIndex(0)
+        w.microphones.setCurrentIndex(1)
+        self.assertTrue(w.voice.active)
+        w.voice.heard(serial, time.monotonic(), "Первый сеанс.", False)
+        self.assertFalse(w.dialogue.turns)
+        self.assertFalse(w.chat.items)
+
+    def test_mute_and_manual_audio_context(self):
+        w = self.w
+        w.auto.click()
+        w.microphones.setCurrentIndex(1)
+        w.listen.click()
+        w.voice.heard(1, time.monotonic(), "Я использую Redis.", False)
+        self.assertIsNone(w.worker.pending)
+        w.audio.buffer.question.return_value = b"question"
+        w.ask.click()
+        self.assertIsInstance(w.worker.pending[1], SpokenQuestion)
+        self.assertIn("Redis", w.worker.pending[1].context)
+        w.microphones.setCurrentIndex(0)
+        self.assertFalse(w.voice.active)
+        w.audio.stop_mic.assert_called()
+        self.assertFalse(w.dialogue.turns)
+        w.ask.click()
+        self.assertEqual(w.worker.pending[1], b"question")
+
+    def test_history_edit_copy_scroll_and_streaming(self):
+        w = self.w
+        for i in range(6):
+            w.question.setPlainText(f"Вопрос номер {i}")
+            w.manual.click()
+            w.received(w.ident, "piece", "Ответ ")
+            w.received(w.ident, "piece", str(i))
+            w.received(w.ident, "done", "")
+        for _ in range(6):
+            self.app.processEvents()
+        self.assertEqual(len(w.chat.items), 12)
+        self.assertEqual(w.chat.items[1].body.toPlainText(), "Ответ 0")
+        self.assertEqual(w.chat.answer, "Ответ 5")
+        self.assertLess(w.chat.items[0].x(), w.chat.items[1].x())
+        scroll = w.chat.verticalScrollBar()
+        self.assertGreater(scroll.maximum(), 0)
+        self.assertEqual(scroll.value(), scroll.maximum())
+        scroll.setValue(0)
+        w.chat.items[0].action.click()
+        self.assertEqual(w.question.toPlainText(), "Вопрос номер 0")
+        with patch("app.main.QApplication") as app:
+            w.chat.items[1].action.click()
+            app.clipboard.return_value.setText.assert_called_once_with("Ответ 0")
+        w.chat.begin("Длинный вопрос " * 20)
+        w.chat.append("Один очень длинный ответ со словами. " * 20)
+        for _ in range(6):
+            self.app.processEvents()
+        self.assertEqual(scroll.value(), 0)
+        self.assertTrue(all(not item.body.verticalScrollBar().maximum() for item in w.chat.items))
+        w.stop.click()
+        self.assertFalse(w.chat.items)
+
     def test_transcription_error_does_not_clear_previous_answer(self):
         self.w.listen.click()
-        self.w.reply.setPlainText("Предыдущий ответ")
+        self.w.chat.begin("Первый вопрос")
+        self.w.chat.append("Предыдущий ответ")
         with patch.object(self.w.worker, "transcribe", side_effect=ValueError):
             self.w.recognizing = self.w.transcriber.enqueue(1, 3, b"wav", False)
             self.wait_for_transcription()
         self.assertIn("Не удалось распознать", self.w.note.text())
-        self.assertEqual(self.w.reply.toPlainText(), "Предыдущий ответ")
+        self.assertEqual(self.w.chat.answer, "Предыдущий ответ")
         self.listen_to(7, "Как это сделать?")
-        self.assertEqual(self.w.question.toPlainText(), "Как это сделать?")
+        self.assertEqual(self.w.chat.question, "Как это сделать?")
 
     def test_auto_answer_and_follow_up(self):
         w = self.w
@@ -91,19 +225,19 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(w.worker.pending)
         self.listen_to(3, "Что вы сделали бы в такой ситуации?")
         self.assertIn("не уложились", w.worker.pending[1].prompt)
-        self.assertEqual(w.question.toPlainText(), "Что вы сделали бы в такой ситуации?")
+        self.assertEqual(w.chat.question, "Что вы сделали бы в такой ситуации?")
         first = w.ident
         w.received(first, "piece", "Оценю задержку.")
         self.listen_to(5, "Хорошо, спасибо.")
         self.listen_to(7, "Что вы сделали бы в такой ситуации?")
         self.assertEqual(first, w.ident)
-        self.assertEqual(w.reply.toPlainText(), "Оценю задержку.")
+        self.assertEqual(w.chat.answer, "Оценю задержку.")
         self.listen_to(9, "А в чём минус?")
         self.assertIn("в такой ситуации", w.worker.pending[1].prompt)
         self.assertTrue(w.worker.pending[1].prompt.endswith("А в чём минус?"))
         self.assertGreater(w.ident, first)
         w.received(first, "piece", "late")
-        self.assertFalse(w.reply.toPlainText())
+        self.assertFalse(w.chat.answer)
         w.listen.click()
         self.assertFalse(w.busy)
         self.assertFalse(w.dialogue.turns)
@@ -118,7 +252,7 @@ class WindowTests(unittest.TestCase):
         self.w.manual.click()
         self.w.received(self.w.ident, "done", "")
         self.listen_to(5, "Зачем нужен Docker?")
-        self.assertEqual(self.w.question.toPlainText(), "Зачем нужен Docker?")
+        self.assertEqual(self.w.chat.question, "Зачем нужен Docker?")
 
     def test_wait_for_continuation_then_submit_once(self):
         w = self.w
@@ -140,10 +274,10 @@ class WindowTests(unittest.TestCase):
         w.send_when_quiet(end + 6.1)
         w.send_when_quiet(end + 7)
         self.assertEqual(w.ident, 1)
-        self.assertEqual(w.question_title.text(), "Вопросы · 3")
-        self.assertEqual(w.question.toPlainText().splitlines(),
+        self.assertEqual(len(w.chat.items), 1)
+        self.assertEqual(w.chat.question.splitlines(),
                          ["Что такое индекс?", "Чем он полезен?", "А в чём минус?"])
-        self.assertEqual(w.worker.pending[1].text, w.question.toPlainText())
+        self.assertEqual(w.worker.pending[1].text, w.chat.question)
 
     def test_series_replaces_partial_and_completed_answer(self):
         w = self.w
@@ -159,7 +293,9 @@ class WindowTests(unittest.TestCase):
         w.received(w.ident, "done", "")
         self.listen_to(8, "А когда его очищают?")
         self.assertEqual(w.worker.pending[1].parts, ("Что такое кэш?", "Где он хранится?", "А когда его очищают?"))
-        self.assertEqual(w.reply.toPlainText(), "")
+        self.assertEqual(len(w.chat.items), 3)
+        self.assertEqual(w.chat.items[1].body.toPlainText(), "Два ответа")
+        self.assertEqual(w.chat.answer, "")
         w.cancel.click()
         self.listen_to(9, "Почему?")
         self.assertEqual(w.worker.pending[1].parts, ("Почему?",))
@@ -192,7 +328,7 @@ class WindowTests(unittest.TestCase):
             if not w.auto.isChecked():
                 w.auto.click()
             w.heard(serial, 0, 1, "Как это работает?", False)
-            self.assertFalse(w.question.toPlainText())
+            self.assertFalse(w.chat.question)
             self.assertFalse(w.dialogue.turns)
 
     def test_switch_to_manual(self):
@@ -216,12 +352,12 @@ class WindowTests(unittest.TestCase):
         self.hotkey(101)
         self.assertGreater(self.w.ident, first)
         self.w.received(first, "piece", "old")
-        self.assertFalse(self.w.reply.toPlainText())
+        self.assertFalse(self.w.chat.answer)
         second = self.w.ident
         self.hotkey(103)
         self.w.received(second, "piece", "stale")
         self.assertFalse(self.w.busy)
-        self.assertFalse(self.w.reply.toPlainText())
+        self.assertFalse(self.w.chat.answer)
         self.hotkey(102)
         self.assertFalse(self.w.live)
 
@@ -245,9 +381,10 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.w.worker.pending[1], "Правка")
         self.w.received(self.w.ident, "piece", "<b>plain text</b>")
         self.w.received(self.w.ident, "done", "")
-        self.assertEqual(self.w.reply.toPlainText(), "<b>plain text</b>")
+        self.assertEqual(self.w.chat.answer, "<b>plain text</b>")
         self.w.stop.click()
-        self.assertEqual(self.w.question.toPlainText() + self.w.reply.toPlainText(), "")
+        self.assertFalse(self.w.chat.items)
+        self.assertFalse(self.w.question.toPlainText())
 
     def test_press_during_word_collects_the_ending(self):
         self.w.listen.click()

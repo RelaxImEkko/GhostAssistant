@@ -8,6 +8,18 @@ from app.segments import Segmenter
 
 
 class IntentTests(unittest.TestCase):
+    def test_microphone_is_background_only_even_when_asking_a_question(self):
+        dialogue = Dialogue()
+        dialogue.hear(1, "Что вы использовали на проекте?")
+        self.assertIsNone(dialogue.hear(3, "Redis", microphone=True))
+        self.assertIsNone(dialogue.hear(4, "Как это называется?", microphone=True))
+        new = dialogue.hear(6, "Какая была нагрузка?")
+        self.assertEqual(new.parts, ("Какая была нагрузка?",))
+        self.assertIn("Кандидат — Redis", new.context)
+        self.assertIn("Кандидат — Как это называется?", new.context)
+        dialogue.clear()
+        self.assertNotIn("Redis", dialogue.hear(7, "А зачем?").prompt)
+
     def test_questions_without_punctuation_and_requests(self):
         for phrase in ("А в чём минус", "Чем отличается HTTP от HTTPS", "Расскажите о проекте.",
                        "Объясните на примере", "Покажите свой код", "Знакомы ли вы с Docker",

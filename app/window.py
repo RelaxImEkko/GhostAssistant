@@ -2,6 +2,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QSizePolicy, QVBoxLayout, QWidget)
 
+from .chat import ChatHistory
 from .ui import DeviceList, INK, Meter, button, icon
 
 STYLE = """
@@ -30,7 +31,15 @@ QPlainTextEdit {
     padding: 8px 11px; font-size: 16px; selection-background-color: #336e68;
 }
 QPlainTextEdit:focus {border: 1px solid #60bda9;}
-QPlainTextEdit#reply {font-size: 18px; background: #191f2c; padding: 11px 13px;}
+QFrame#questionBubble {background: #222b3c; border-radius: 14px; border-top-left-radius: 3px;}
+QFrame#agentBubble {background: #15342f; border-radius: 14px; border-top-right-radius: 3px;}
+QTextEdit#messageText {background: transparent; padding: 0; border: 0; font-size: 17px; selection-background-color: #426d73;}
+QLabel#agentName, QLabel#speakerName {color: #84ecd1; font-size: 13px; font-weight: 650;}
+QLabel#speakerName {color: #adc8ff;}
+QLabel#messageTime {color: #adbbc8; font-size: 12px;}
+QPushButton#messageAction {background: transparent; padding: 0; border: 0; border-radius: 5px;}
+QPushButton#messageAction:hover, QPushButton#messageAction:focus {background: #405365;}
+QPushButton:focus, QComboBox:focus {border: 1px solid #65e4c2;}
 QScrollBar:vertical {border: none; background: transparent; width: 7px; margin: 8px 1px;}
 QScrollBar::handle:vertical {background: #485668; min-height: 20px; border-radius: 2px;}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
@@ -72,25 +81,25 @@ class Window(QWidget):
         self.setWindowTitle("Реплика  •  Помощник для собеседований")
         self.setWindowIcon(icon("wave", INK))
         self.setStyleSheet(STYLE)
-        self.resize(660, 680)
+        self.resize(740, 736)
         self.setMinimumSize(568, 565)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(23, 18, 23, 19)
-        layout.setSpacing(11)
+        layout.setContentsMargins(20, 14, 20, 14)
+        layout.setSpacing(9)
         logo = label("")
         logo.setPixmap(self.windowIcon().pixmap(35, 35))
         self.status = label("Запуск…", "status")
         self.keys = button("keys", "", "Горячие клавиши")
         self.pin = button("pin", "", "Поверх других окон")
         self.pin.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.2.1"), None, self.status, self.pin, self.keys)
+        row(layout, logo, label("Реплика", "brand"), label("0.2.2"), None, self.status, self.pin, self.keys)
         layout.addSpacing(2)
 
         card = QFrame()
         card.setObjectName("card")
         source = QVBoxLayout(card)
-        source.setContentsMargins(14, 14, 14, 14)
-        source.setSpacing(11)
+        source.setContentsMargins(12, 12, 12, 12)
+        source.setSpacing(8)
         self.devices = DeviceList()
         self.devices.setAccessibleName("Выход звука")
         self.devices.setFixedHeight(38)
@@ -99,6 +108,18 @@ class Window(QWidget):
         self.demo = button("sound", "Пробный вопрос", "Тихо проиграть вопрос через выбранный выход и получить ответ")
         self.demo.setFixedWidth(172)
         row(source, self.devices, self.refresh, self.demo)
+        self.microphones = DeviceList()
+        self.microphones.setAccessibleName("Мой микрофон для контекста")
+        self.microphones.setFixedHeight(36)
+        self.microphones.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.mic_meter = Meter()
+        self.mic_meter.setStyleSheet("background: transparent")
+        self.mic_meter.setFixedWidth(92)
+        self.mic_meter.setToolTip("Уровень вашего микрофона")
+        self.mic_status = label("Выкл.")
+        self.mic_status.setFixedWidth(118)
+        self.mic_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row(source, self.microphones, self.mic_meter, self.mic_status)
         self.listen = button("play", "Слушать", "Начать захват звука", True)
         self.listen.setMinimumWidth(127)
         self.stop = button("stop", "", "Остановить и очистить сеанс")
@@ -120,32 +141,23 @@ class Window(QWidget):
         self.auto.setCheckable(True)
         self.auto.setChecked(True)
         self.auto.setFixedHeight(34)
-        self.question_title = label("Вопрос", "section")
-        row(layout, self.question_title, None, self.auto, self.recognizer)
-        self.question = QuestionEdit()
-        self.question.setAccessibleName("Вопрос")
-        self.question.setPlaceholderText("Нажмите «Слушать» или введите вопрос здесь…")
-        self.question.setFixedHeight(87)
-        layout.addWidget(self.question)
+        row(layout, label("Диалог", "section"), None, self.auto, self.recognizer)
+        self.chat = ChatHistory()
+        layout.addWidget(self.chat, 1)
         self.timing = label("")
-        self.copy = button("copy", "", "Скопировать ответ")
-        self.copy.setFixedSize(32, 32)
-        row(layout, label("Подсказка", "section"), None, self.timing, self.copy)
-        self.reply = QPlainTextEdit()
-        self.reply.setAccessibleName("Подсказка")
-        self.reply.setObjectName("reply")
-        self.reply.setReadOnly(True)
-        self.reply.setPlaceholderText("Здесь появится ответ. Для проверки нажмите «Пробный вопрос».")
-        self.reply.setMinimumHeight(69)
-        layout.addWidget(self.reply, 1)
-
-        self.note = label("Микрофон выключен  ·  Обработка на компьютере")
+        self.timing.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+        self.note = label("Обработка на компьютере")
         self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self.note)
-        self.cancel = button("close", "Отмена", "Отменить текущий запрос")
-        self.manual = button("arrow", "По тексту", "Ответить по тексту вопроса  ·  Ctrl+Enter")
-        self.ask = button("arrow", "Ответить", "Ответить по звуку", True)
-        self.ask.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        for b in (self.ask, self.manual, self.cancel):
-            b.setFixedHeight(44)
-        row(layout, self.cancel, self.manual, self.ask)
+        row(layout, self.note, self.timing)
+        self.question = QuestionEdit()
+        self.question.setAccessibleName("Введите вопрос")
+        self.question.setPlaceholderText("Введите вопрос   ·   Ctrl+Enter")
+        self.question.setFixedHeight(50)
+        self.question.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.cancel = button("close", "", "Отменить текущий запрос")
+        self.manual = button("send", "", "Отправить вопрос  ·  Ctrl+Enter", True)
+        self.ask = button("headset", "По звуку", "Ответить по звуку")
+        self.manual.setFixedSize(44, 44)
+        self.cancel.setFixedSize(44, 44)
+        self.ask.setFixedHeight(44)
+        row(layout, self.ask, self.question, self.cancel, self.manual)

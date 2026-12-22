@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from app.session import Session
+from app.session import Session, SpokenQuestion
 from app.questions import Dialogue
 
 
@@ -38,8 +38,22 @@ class SessionChecks(unittest.TestCase):
         whisper.assert_called_once()
         self.assertIn((ident, "question", "Что такое API?"), self.events)
 
+    def test_microphone_context_is_not_the_manual_audio_question(self):
+        context = "Кандидат — В команде было семь человек."
+        content = SpokenQuestion(b"wav", context)
+        ident = self.worker.replace(content)
+        question = "Сколько человек вы назвали?"
+        with patch("app.session.recognize", return_value=question), \
+                patch("app.session.stream_answer", return_value=[]) as generate:
+            self.worker.respond(ident, content, "local", "local")
+        self.assertIn((ident, "question", question), self.events)
+        prompt = generate.call_args.args[1]
+        self.assertIn(context, prompt)
+        self.assertTrue(prompt.endswith(question))
+        self.assertIn("Кандидат", generate.call_args.kwargs["instructions"])
+
     def test_cancel_during_stream(self):
-        def delayed(*_):
+        def delayed(*_, **kwargs):
             yield 1, "first"
             self.worker.replace()
             yield 2, "stale"
