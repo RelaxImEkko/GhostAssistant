@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdi
 
 from .chat import ChatHistory
 from .controls import Preferences, QuickPanel, action, label, row
+from .motion import install_motion, position_popup
 from .theme import STYLE, paint_surface
 from .ui import Dots, INK, icon
 
@@ -18,7 +19,7 @@ class QuestionEdit(QPlainTextEdit):
                 and self.document().isEmpty()):
             self.step.emit(-1 if event.key() == Qt.Key_Left else 1)
             return
-        if event.modifiers() in (Qt.NoModifier, Qt.ControlModifier) and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+        if event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.submitted.emit()
             return
         super().keyPressEvent(event)
@@ -56,7 +57,8 @@ class Shade(QWidget):
 
 class Window(QWidget):
     def __init__(self):
-        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint)
+        super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint)
+        install_motion()
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Реплика  •  Помощник для собеседований")
         self.setWindowIcon(icon("wave", INK))
@@ -106,7 +108,6 @@ class Window(QWidget):
             b.setObjectName("pill")
             b.setFixedHeight(44)
             b.setAccessibleName(tip)
-            b.setCursor(Qt.PointingHandCursor)
         self.menu_button = action("menu", "", "Меню и настройки", size=42)
         self.menu_button.setIconSize(QSize(19, 19))
         self.head = QHBoxLayout()
@@ -131,17 +132,13 @@ class Window(QWidget):
         self.question.setObjectName("entry")
         self.question.document().setDocumentMargin(0)
         self.question.setAccessibleName("Введите вопрос")
-        self.question.setPlaceholderText("Введите запрос вручную...")
+        self.question.setPlaceholderText("Введите вопрос   ·   Ctrl+Enter")
         self.question.setFixedHeight(38)
         self.question.setTabChangesFocus(True)
         self.question.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.manual = QPushButton("Получить ответ")
-        self.manual.setObjectName("submit")
-        self.manual.setFixedSize(114, 36)
-        self.manual.setAccessibleName("Отправить вопрос  ·  Ctrl+Enter")
-        self.manual.setCursor(Qt.PointingHandCursor)
+        layout.addWidget(self.question)
         self.cancel = action("close", "", "Отменить текущий запрос", size=32)
-        row(layout, self.question, self.cancel, self.manual)
+        self.end_space.insertWidget(0, self.cancel)
 
     def footer(self, layout):
         self.note = Notice()
@@ -164,7 +161,6 @@ class Window(QWidget):
             b.setFixedSize(76, 33)
             b.setAccessibleName(tip)
             b.setToolTip(tip)
-            b.setCursor(Qt.PointingHandCursor)
         self.previous.clicked.connect(lambda: self.chat.go(self.chat.index-1))
         self.next_page.clicked.connect(lambda: self.chat.go(self.chat.index+1))
         self.counter.clicked.connect(self.show_history)
@@ -197,7 +193,7 @@ class Window(QWidget):
 
     def submit_line(self):
         if self.question.toPlainText().strip():
-            self.manual.click()
+            self.by_text()
         else:
             self.ask.click()
 
@@ -225,7 +221,8 @@ class Window(QWidget):
             act.setChecked(index == self.chat.index)
             act.triggered.connect(lambda _, i=index: self.chat.go(i))
         menu.setAttribute(Qt.WA_DeleteOnClose)
-        menu.popup(self.counter.mapToGlobal(self.counter.rect().topLeft()))
+        menu.popup(self.counter.mapToGlobal(self.counter.rect().bottomLeft()))
+        position_popup(self.counter, menu, menu.sizeHint().width(), menu.sizeHint().height())
 
     def set_opacity(self, value):
         self.opacity = value

@@ -33,8 +33,8 @@ class ProfileDialog(QDialog):
         self.setMinimumSize(540, 480)
         self.setStyleSheet("""
             QTabWidget::pane { border: none; }
-            QTabBar::tab { background: #2b3146; padding: 9px 16px; color: #c0c6de; }
-            QTabBar::tab:selected { background: #405279; color: #f0f3ff; border-bottom: 2px solid #aebfe8; }
+            QTabBar::tab { background: #373737; padding: 9px 16px; color: #c0c6de; }
+            QTabBar::tab:selected { background: #525252; color: #f0f3ff; border-bottom: 2px solid #aebfe8; }
             QCheckBox { color: #e2e8f4; }
             QPlainTextEdit { font-size: 15px; }
         """)
@@ -70,7 +70,6 @@ class ProfileDialog(QDialog):
         for button in (self.upload, self.reset, cancel, self.apply):
             button.setFixedHeight(38)
             button.setAutoDefault(False)
-            button.setCursor(Qt.PointingHandCursor)
         self.tabs.currentChanged.connect(self.refresh)
         self.remember.toggled.connect(self.update_privacy)
         self.upload.clicked.connect(self.choose)

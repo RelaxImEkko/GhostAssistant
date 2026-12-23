@@ -129,7 +129,7 @@ class WindowTests(unittest.TestCase):
         w.ask.click()
         self.assertEqual(w.worker.pending[3], snapshot)
         w.question.setPlainText("Сколько человек было в команде?")
-        w.manual.click()
+        w.submit_line()
         self.assertEqual(w.worker.pending[3], snapshot)
         w.stop.click()
         self.assertFalse(w.dialogue.spoken)
@@ -144,7 +144,7 @@ class WindowTests(unittest.TestCase):
 
         def ask():
             w.question.setPlainText("Что вы создали на Python? Сколько недель заняла первая версия?")
-            w.manual.click()
+            w.submit_line()
             ident, question, _, profile = w.worker.pending
             w.worker.respond(ident, question, "", "", profile=profile)
             self.assertFalse(w.busy)
@@ -219,7 +219,7 @@ class WindowTests(unittest.TestCase):
         w = self.w
         for i in range(6):
             w.question.setPlainText(f"Вопрос номер {i}")
-            w.manual.click()
+            w.submit_line()
             w.received(w.ident, "piece", "Ответ ")
             w.received(w.ident, "piece", str(i))
             w.received(w.ident, "done", "")
@@ -281,7 +281,9 @@ class WindowTests(unittest.TestCase):
             w.resize(width, 535)
             self.app.processEvents()
             self.assertLess(w.ask.geometry().right(), w.screen_task.x())
-            self.assertEqual(w.manual.text(), "Получить ответ")
+            self.assertFalse(hasattr(w, "manual"))
+            self.assertEqual(w.question.width(), w.chat.width())
+            self.assertTrue(w.windowFlags() & Qt.WindowStaysOnTopHint)
             self.assertFalse(w.devices.isVisible())
             w.menu_button.click()
             self.app.processEvents()
@@ -293,6 +295,9 @@ class WindowTests(unittest.TestCase):
             w.settings.dismiss.click()
         w.question.setPlainText("Что такое SQL?")
         QTest.keyClick(w.question, Qt.Key_Return)
+        self.assertFalse(w.chat.question)
+        self.assertIn("\n", w.question.toPlainText())
+        QTest.keyClick(w.question, Qt.Key_Return, Qt.ControlModifier)
         self.assertEqual(w.chat.question, "Что такое SQL?")
 
     def test_empty_input_allows_history_navigation_after_typing(self):
@@ -317,7 +322,7 @@ class WindowTests(unittest.TestCase):
         w.knowledge.click()
         w.prompt_style.setCurrentIndex(1)
         w.question.setPlainText("Как работает JOIN?")
-        w.manual.click()
+        w.submit_line()
         self.assertEqual(w.worker.pending[3], Profile())
         self.assertFalse(w.worker.detailed)
         self.assertEqual(w.profile.resume, "Знаю SQL")
@@ -329,7 +334,6 @@ class WindowTests(unittest.TestCase):
         from app.selection import TaskEditor
         from app.tasks import ScreenTask
         w = self.w
-        w.multi.click()
         editor = TaskEditor(None, w, task=ScreenTask("Первая часть", "Python"), multi=True)
         editor.text.setPlainText("Первая часть с правкой")
         editor.more.click()
@@ -384,7 +388,7 @@ class WindowTests(unittest.TestCase):
         self.listen_to(2, "Расскажите о себе")
         self.assertEqual(self.w.question.toPlainText(), "Моя правка")
         self.assertIsNone(self.w.worker.pending)
-        self.w.manual.click()
+        self.w.submit_line()
         self.w.received(self.w.ident, "done", "")
         self.listen_to(5, "Зачем нужен Docker?")
         self.assertEqual(self.w.chat.question, "Зачем нужен Docker?")
@@ -552,7 +556,7 @@ class WindowTests(unittest.TestCase):
         self.w.listen.click()
         self.w.ask.click()
         self.w.question.setPlainText("Новый вопрос")
-        self.w.manual.click()
+        self.w.submit_line()
         QTest.qWait(300)
         self.assertEqual(self.w.worker.pending[1], "Новый вопрос")
         self.w.audio.buffer.question.assert_not_called()

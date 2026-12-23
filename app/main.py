@@ -1,4 +1,3 @@
-import ctypes
 import sys
 import time
 from dataclasses import replace
@@ -60,14 +59,12 @@ class Assistant(Window):
         self.screen_task.clicked.connect(self.by_screen)
         self.chat.review.connect(self.review_task)
         self.keys.clicked.connect(self.configure)
-        self.pin.clicked.connect(self.set_pinned)
         self.listen.clicked.connect(self.toggle)
         self.auto.toggled.connect(self.change_auto)
         self.stop.clicked.connect(self.reset)
         self.demo.clicked.connect(self.example)
         self.cancel.clicked.connect(self.abort)
         self.ask.clicked.connect(self.by_audio)
-        self.manual.clicked.connect(self.by_text)
         self.chat.copy.connect(self.copy_answer)
         self.chat.edit.connect(self.edit_question)
         self.refresh.clicked.connect(self.scan)
@@ -120,15 +117,6 @@ class Assistant(Window):
             self.show_profile_state()
             self.note.setText("Резюме учитывается в ответах." if self.profile.resume else "Настройки обновлены. Резюме не подключено.")
         editor.deleteLater()
-
-    def set_pinned(self, pinned):
-        # Preserve the HWND holding RegisterHotKey registrations.
-        ok = ctypes.windll.user32.SetWindowPos(
-            ctypes.c_void_p(int(self.winId())), ctypes.c_void_p(-1 if pinned else -2),
-            0, 0, 0, 0, 0x0013)  # SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
-        if not ok:
-            self.pin.setChecked(not pinned)
-            self.note.setText("Не удалось изменить закрепление окна.")
 
     def update_keys(self):
         answer, pause, cancel, screen = self.hotkeys.names
@@ -206,7 +194,6 @@ class Assistant(Window):
                              device is not None and device.playback is not None)
         self.screen_task.setEnabled(self.loaded and not self.testing and not self.reviewing and not self.solving)
         self.ask.setEnabled(self.live and self.loaded and not self.testing and not self.reviewing)
-        self.manual.setEnabled(self.loaded and not self.testing and bool(self.question.toPlainText().strip()))
         self.cancel.setVisible(self.cancel.isEnabled())
         self.chat.streaming(self.busy and not self.tail.isActive())
         self.mode.setVisible(self.live)
@@ -488,7 +475,7 @@ class Assistant(Window):
         self.submit(SpokenQuestion(sound, context) if context else sound)
 
     def by_text(self):
-        if self.manual.isEnabled():
+        if self.loaded and not self.testing and not self.reviewing and self.question.toPlainText().strip():
             text = self.question.toPlainText().strip()
             if len(text) > 1600:
                 self.note.setText("Сократите вопрос до 1600 символов.")

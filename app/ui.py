@@ -5,6 +5,8 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
 
+from .motion import position_popup
+
 MINT = "#99abd8"
 INK = "#182035"
 PATHS = {
@@ -59,7 +61,6 @@ def button(symbol, label, tip, primary=False):
     b = QPushButton(icon(symbol, INK if primary else "#c0c2df"), label)
     b.setAccessibleName(tip)
     b.setToolTip(tip)
-    b.setCursor(Qt.PointingHandCursor)
     b.setFixedHeight(38)
     if not label:
         b.setFixedWidth(38)
@@ -69,6 +70,20 @@ def button(symbol, label, tip, primary=False):
 
 
 class DeviceList(QComboBox):
+    def showPopup(self):
+        if not self.count():
+            return
+        view = self.view()
+        view.setMouseTracking(True)
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        view.window().setMaximumHeight(16777215)
+        super().showPopup()
+        popup = view.window()
+        if popup is not self.window() and popup.isVisible():
+            height = max(34, view.sizeHintForRow(0)) * min(8, self.count()) + 14
+            position_popup(self, popup, max(self.width(), view.sizeHintForColumn(0)+46), height)
+            view.scrollTo(view.currentIndex())
+
     def paintEvent(self, event):
         super().paintEvent(event)
         p = QPainter(self)

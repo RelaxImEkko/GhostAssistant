@@ -1,9 +1,11 @@
 import ctypes
 from ctypes import wintypes
 
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel
 
 from .engines import LOCAL
+
+from .ui import DeviceList
 
 REGISTER = ctypes.windll.user32.RegisterHotKey
 UNREGISTER = ctypes.windll.user32.UnregisterHotKey
@@ -65,7 +67,7 @@ class Hotkeys:
         form.setContentsMargins(22, 20, 22, 20)
         combos = []
         for i, (name, choices) in enumerate(OPTIONS.items()):
-            combo = QComboBox()
+            combo = DeviceList()
             combo.setFixedSize(225, 37)
             combo.addItems([c[0] for c in choices])
             combo.setCurrentText(self.names[i])

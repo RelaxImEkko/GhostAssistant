@@ -3,11 +3,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QComboBox, QDialog, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout
 
 from .startup import ocr_command
 from .tasks import LANGUAGES, MAX_TEXT, ScreenTask
-from .ui import button
+from .ui import DeviceList, button
 from .window import label, row
 
 
@@ -43,7 +43,7 @@ class TaskEditor(QDialog):
         self.scroll.setWidget(self.preview)
         layout.addWidget(self.scroll, 3)
         self.scroll.setVisible(not self.image.isNull())
-        self.mode = QComboBox()
+        self.mode = DeviceList()
         self.mode.setAccessibleName("Язык распознавания")
         for name, tag in (("Авто · RU + EN", "auto"), ("Код · EN", "en-US"), ("Русский", "ru")):
             self.mode.addItem(name, tag)
@@ -63,7 +63,7 @@ class TaskEditor(QDialog):
         self.status = label("В модель уйдёт только текст из поля выше.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.language = QComboBox()
+        self.language = DeviceList()
         self.language.addItems(LANGUAGES)
         self.language.setAccessibleName("Язык решения")
         self.language.setFixedSize(128, 35)

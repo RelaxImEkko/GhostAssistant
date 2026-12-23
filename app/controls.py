@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayou
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from .motion import animate, tween
 from .ui import DeviceList, Meter, button, icon
 from .engines import LOCAL
 
@@ -60,7 +61,8 @@ class Switch(QAbstractButton):
         self.setChecked(checked)
         self.setText(title)
         self.setAccessibleName(title)
-        self.setCursor(Qt.PointingHandCursor)
+        self.slide = tween(self, float(checked), 190)
+        self.toggled.connect(lambda enabled: animate(self.slide, enabled))
         self.setFixedSize(44, 26)
         self.setFocusPolicy(Qt.StrongFocus)
 
@@ -69,10 +71,11 @@ class Switch(QAbstractButton):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(QColor("#cddafa") if self.hasFocus() else Qt.NoPen)
         p.setOpacity(1 if self.isEnabled() else .4)
-        p.setBrush(QColor("#91aada" if self.isChecked() else "#50596d"))
+        progress = self.slide.currentValue()
+        p.setBrush(QColor.fromRgbF(.32+.25*progress, .33+.34*progress, .36+.5*progress))
         p.drawRoundedRect(1, 1, 42, 24, 12, 12)
         p.setBrush(QColor("#fafcff"))
-        p.drawEllipse(22 if self.isChecked() else 4, 4, 18, 18)
+        p.drawEllipse(4 + round(18*progress), 4, 18, 18)
         p.end()
 
 
@@ -264,8 +267,7 @@ class Preferences(QFrame):
         row(body, w.refresh, w.demo, None)
         rule(body)
         body.addWidget(label("ОКНО", "caption"))
-        w.pin = Switch("Поверх других окон")
-        setting(body, "Поверх других окон", w.pin)
+        setting(body, "Поверх других окон", label("Всегда", "status"))
         self.restore = QPushButton("Сбросить размеры")
         self.restore.setFixedHeight(36)
         self.restore.clicked.connect(w.reset_size)
@@ -312,7 +314,7 @@ class Preferences(QFrame):
     def help(self, body):
         body.addWidget(label("ИНСТРУКЦИЯ", "caption"))
         for title, tip in (("Начало разговора", "Выберите наушники в меню и нажмите ▶. Микрофон включается отдельно и даёт контекст для следующих ответов."),
-                           ("Спросить", "Включите звук и нажмите «Спросить» после вопроса или введите текст и нажмите Enter. Shift+Enter добавит строку."),
+                           ("Спросить", "Включите звук и нажмите «Спросить» после вопроса или введите текст и нажмите Ctrl+Enter. Enter добавляет строку."),
                            ("Скриншот", "Выделите условие, проверьте текст и нажмите «Решить». При мульти-скриншоте можно добавить ещё один фрагмент."),
                            ("История", "Листайте ответы стрелками внизу. Нажмите на счётчик, чтобы выбрать вопрос. Карандаш вернёт вопрос в строку ввода."),
                            ("Управление окном", "Перетащите окно за верхний край или дважды нажмите на свободное место вверху, чтобы развернуть его. Esc закрывает настройки.")):
