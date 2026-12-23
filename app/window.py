@@ -1,168 +1,333 @@
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
-                               QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, Signal, QTimer, QSize
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
+                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .chat import ChatHistory
-from .ui import DeviceList, INK, Meter, button, icon
-
-STYLE = """
-QWidget { background: #10131b; color: #eef2fa; font: 14px "Segoe UI"; }
-QLabel { background: transparent; }
-QLabel#brand { font-size: 23px; font-weight: 700; }
-QLabel#sub { font-size: 13px; color: #a4afc2; }
-QLabel#section { font-size: 16px; font-weight: 600; }
-QLabel#status { font-size: 13px; color: #76e3ca; }
-QFrame#card { background: #1b202c; border-radius: 15px; border: 1px solid #2c3443; }
-QPushButton, QComboBox {
-    background: #252c3b; border: 1px solid #343d50; border-radius: 9px;
-    color: #edf2fb; padding: 0 11px; font-weight: 500;
-}
-QPushButton:hover, QComboBox:hover {background: #30394b; border-color: #53617b;}
-QPushButton:checked {background: #193733; border-color: #65e4c2;}
-QPushButton:pressed {background: #141a25;}
-QPushButton#primary { background: #65e4c2; color: #10251f; font-weight: 650; border: 0; }
-QPushButton#primary:hover { background: #87eed2; }
-QPushButton#primary:pressed { background: #56ccaf; }
-QPushButton:disabled, QPushButton#primary:disabled {background: #1f2531; color: #8591a5; border-color: #2b3240;}
-QComboBox::drop-down {width: 28px; border: 0;}
-QComboBox QAbstractItemView {background: #202734; selection-background-color: #354155; padding: 6px;}
-QPlainTextEdit {
-    border: 1px solid #30394a; background: #181e29; border-radius: 12px;
-    padding: 8px 11px; font-size: 16px; selection-background-color: #336e68;
-}
-QPlainTextEdit:focus {border: 1px solid #60bda9;}
-QFrame#questionBubble {background: #222b3c; border-radius: 14px; border-top-left-radius: 3px;}
-QFrame#agentBubble {background: #15342f; border-radius: 14px; border-top-right-radius: 3px;}
-QTextEdit#messageText {background: transparent; padding: 0; border: 0; font-size: 17px; selection-background-color: #426d73;}
-QLabel#agentName, QLabel#speakerName {color: #84ecd1; font-size: 13px; font-weight: 650;}
-QLabel#speakerName {color: #adc8ff;}
-QLabel#messageTime {color: #adbbc8; font-size: 12px;}
-QPushButton#messageAction {background: transparent; padding: 0; border: 0; border-radius: 5px;}
-QPushButton#messageAction:hover, QPushButton#messageAction:focus {background: #405365;}
-QPushButton:focus, QComboBox:focus {border: 1px solid #65e4c2;}
-QScrollBar:vertical {border: none; background: transparent; width: 7px; margin: 8px 1px;}
-QScrollBar::handle:vertical {background: #485668; min-height: 20px; border-radius: 2px;}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
-QToolTip {color: #eef2fa; background: #252e40; padding: 6px; border: 1px solid #495568;}
-"""
-
-
-def label(text, kind="sub"):
-    w = QLabel(text)
-    w.setTextFormat(Qt.PlainText)
-    w.setObjectName(kind)
-    return w
-
-
-def row(parent, *items):
-    line = QHBoxLayout()
-    line.setSpacing(9)
-    for item in items:
-        if item is None:
-            line.addStretch()
-        else:
-            line.addWidget(item)
-    parent.addLayout(line)
+from .controls import Preferences, QuickPanel, action, label, row
+from .theme import STYLE, paint_surface
+from .ui import Dots, INK, icon
 
 
 class QuestionEdit(QPlainTextEdit):
     submitted = Signal()
+    step = Signal(int)
 
     def keyPressEvent(self, event):
-        if event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+        if (event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Left, Qt.Key_Right)
+                and self.document().isEmpty()):
+            self.step.emit(-1 if event.key() == Qt.Key_Left else 1)
+            return
+        if event.modifiers() in (Qt.NoModifier, Qt.ControlModifier) and event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.submitted.emit()
             return
         super().keyPressEvent(event)
 
 
-class Window(QWidget):
+class Notice(QLabel):
+    """Keep feedback available without reserving a permanent row under the text."""
     def __init__(self):
         super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setObjectName("sub")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.timer = QTimer(self, singleShot=True, interval=5000)
+        self.timer.timeout.connect(self.hide)
+        self.hide()
+
+    def setText(self, text):
+        super().setText(text)
+        self.setToolTip(text)
+        if text.startswith(("Диалог хранится", "Чтобы поправить", "Если вопрос пропущен",
+                            "После вопроса нажмите", "Повторный запрос", "Уточнения добавятся")):
+            self.hide()
+        else:
+            self.show()
+            if "Не удалось запустить модели" not in text:
+                self.timer.start()
+
+
+class Shade(QWidget):
+    def mousePressEvent(self, event):
+        self.parentWidget().dismiss()
+
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowMinMaxButtonsHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
         self.setWindowTitle("Реплика  •  Помощник для собеседований")
         self.setWindowIcon(icon("wave", INK))
         self.setStyleSheet(STYLE)
-        self.resize(740, 736)
-        self.setMinimumSize(568, 565)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 14, 20, 14)
-        layout.setSpacing(9)
-        logo = label("")
-        logo.setPixmap(self.windowIcon().pixmap(35, 35))
-        self.status = label("Запуск…", "status")
-        self.keys = button("keys", "", "Горячие клавиши")
-        self.pin = button("pin", "", "Поверх других окон")
-        self.pin.setCheckable(True)
-        self.resume_button = button("resume", "Резюме", "Резюме, вакансия и мои ответы")
-        self.resume_button.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.4"), None, self.status,
-            self.resume_button, self.pin, self.keys)
-        layout.addSpacing(2)
-
-        card = QFrame()
-        card.setObjectName("card")
-        source = QVBoxLayout(card)
-        source.setContentsMargins(12, 12, 12, 12)
-        source.setSpacing(8)
-        self.devices = DeviceList()
-        self.devices.setAccessibleName("Выход звука")
-        self.devices.setFixedHeight(38)
-        self.devices.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.refresh = button("refresh", "", "Обновить список устройств")
-        self.demo = button("sound", "Пробный вопрос", "Тихо проиграть вопрос через выбранный выход и получить ответ")
-        self.demo.setFixedWidth(172)
-        row(source, self.devices, self.refresh, self.demo)
-        self.microphones = DeviceList()
-        self.microphones.setAccessibleName("Мой микрофон для контекста")
-        self.microphones.setFixedHeight(36)
-        self.microphones.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.mic_meter = Meter()
-        self.mic_meter.setStyleSheet("background: transparent")
-        self.mic_meter.setFixedWidth(92)
-        self.mic_meter.setToolTip("Уровень вашего микрофона")
-        self.mic_status = label("Выкл.")
-        self.mic_status.setFixedWidth(118)
-        self.mic_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        row(source, self.microphones, self.mic_meter, self.mic_status)
-        self.listen = button("play", "Слушать", "Начать захват звука", True)
-        self.listen.setMinimumWidth(127)
-        self.stop = button("stop", "", "Остановить и очистить сеанс")
-        self.meter = Meter()
-        self.meter.setStyleSheet("background: transparent")
-        self.meter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.meter.setToolTip("Уровень звука за последние несколько секунд")
-        self.mode = label("Остановлено")
-        row(source, self.listen, self.stop, self.meter, self.mode)
-        layout.addWidget(card)
-
-        self.recognizer = DeviceList()
-        self.recognizer.setAccessibleName("Распознавание речи")
-        self.recognizer.setFixedSize(222, 34)
-        self.recognizer.addItem("Русская речь  ·  GigaAM", True)
-        self.recognizer.addItem("ИТ-термины  ·  Whisper", False)
-        self.recognizer.setToolTip("Выбирайте Whisper для английских названий и технических терминов.")
-        self.auto = button("check", "Автоответ", "Показывать подсказку после вопроса собеседника")
-        self.auto.setCheckable(True)
-        self.auto.setChecked(True)
-        self.auto.setFixedHeight(34)
-        row(layout, label("Диалог", "section"), None, self.auto, self.recognizer)
+        self.setMinimumSize(520, 300)
+        self.compact_height = 300
+        self.auto_height = True
+        self.reset_size()
+        self.body = QWidget(self)
+        layout = QVBoxLayout(self.body)
+        layout.setContentsMargins(7, 5, 7, 2)
+        layout.setSpacing(0)
+        self.toolbar(layout)
+        self.compose_bar(layout)
         self.chat = ChatHistory()
+        self.status = self.chat.status
+        layout.addSpacing(15)
         layout.addWidget(self.chat, 1)
-        self.timing = label("")
-        self.timing.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
-        self.note = label("Обработка на компьютере")
-        self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        row(layout, self.note, self.timing)
+        self.footer(layout)
+        self.shade = Shade(self)
+        self.shade.hide()
+        self.quick = QuickPanel(self)
+        self.settings = Preferences(self)
+        self.menu_button.clicked.connect(self.toggle_menu)
+        self.menu_button.setShortcut(QKeySequence("Ctrl+,"))
+        self.chat.changed.connect(self.page_changed)
+        self.page_changed(0, 0)
+        for chord, handler in (("Ctrl+Left", self.previous.click), ("Ctrl+Right", self.next_page.click),
+                               ("Ctrl+Up", lambda: self.scroll(-1)), ("Ctrl+Down", lambda: self.scroll(1)),
+                               ("Ctrl+Shift+Return", self.screen_task.click),
+                               ("Ctrl+Shift+Enter", self.screen_task.click),
+                               ("Ctrl+Shift+S", self.listen.click), ("Ctrl+Return", self.submit_line),
+                               ("Ctrl+Enter", self.submit_line)):
+            QShortcut(QKeySequence(chord), self.body, activated=handler)
+        self.question.submitted.connect(self.submit_line)
+        self.question.step.connect(lambda delta: self.chat.go(self.chat.index + delta))
+        self.place()
+
+    def toolbar(self, layout):
+        self.listen = action("play", "", "Начать захват звука", "listen", 44)
+        self.listen.setIcon(icon("play", "#f7f8ff"))
+        self.listen.setIconSize(QSize(22, 22))
+        self.meter = Dots()
+        self.ask = QPushButton()
+        self.screen_task = QPushButton()
+        for b, tip in ((self.ask, "Спросить по звуку"), (self.screen_task, "Скриншот")):
+            b.setObjectName("pill")
+            b.setFixedHeight(44)
+            b.setAccessibleName(tip)
+            b.setCursor(Qt.PointingHandCursor)
+        self.menu_button = action("menu", "", "Меню и настройки", size=42)
+        self.menu_button.setIconSize(QSize(19, 19))
+        self.head = QHBoxLayout()
+        self.head.setContentsMargins(4, 3, 4, 5)
+        self.head.setSpacing(0)
+        self.head.addWidget(self.listen)
+        self.head.addSpacing(12)
+        self.head.addWidget(self.meter)
+        self.head.addStretch()
+        self.head.addWidget(self.ask)
+        self.head.addSpacing(10)
+        self.head.addWidget(self.screen_task)
+        self.head.addStretch()
+        self.end_space = QHBoxLayout()
+        self.end_space.setSpacing(0)
+        self.end_space.addWidget(self.menu_button)
+        self.head.addLayout(self.end_space)
+        layout.addLayout(self.head)
+
+    def compose_bar(self, layout):
         self.question = QuestionEdit()
+        self.question.setObjectName("entry")
+        self.question.document().setDocumentMargin(0)
         self.question.setAccessibleName("Введите вопрос")
-        self.question.setPlaceholderText("Введите вопрос   ·   Ctrl+Enter")
-        self.question.setFixedHeight(50)
+        self.question.setPlaceholderText("Введите запрос вручную...")
+        self.question.setFixedHeight(38)
+        self.question.setTabChangesFocus(True)
         self.question.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.cancel = button("close", "", "Отменить текущий запрос")
-        self.manual = button("send", "", "Отправить вопрос  ·  Ctrl+Enter", True)
-        self.ask = button("headset", "По звуку", "Ответить по звуку")
-        self.manual.setFixedSize(44, 44)
-        self.cancel.setFixedSize(44, 44)
-        self.ask.setFixedHeight(44)
-        self.screen_task = button("screen", "С экрана", "Выделить задачу на экране")
-        self.screen_task.setFixedHeight(44)
-        row(layout, self.ask, self.screen_task, self.question, self.cancel, self.manual)
+        self.manual = QPushButton("Получить ответ")
+        self.manual.setObjectName("submit")
+        self.manual.setFixedSize(114, 36)
+        self.manual.setAccessibleName("Отправить вопрос  ·  Ctrl+Enter")
+        self.manual.setCursor(Qt.PointingHandCursor)
+        self.cancel = action("close", "", "Отменить текущий запрос", size=32)
+        row(layout, self.question, self.cancel, self.manual)
+
+    def footer(self, layout):
+        self.note = Notice()
+        layout.addWidget(self.note)
+        bottom = QFrame()
+        bottom.setObjectName("bottom")
+        bar = QHBoxLayout(bottom)
+        bar.setContentsMargins(0, 7, 0, 5)
+        bar.setSpacing(0)
+        self.mode = label("Остановлено")
+        self.timing = label("")
+        self.mode.setObjectName("caption")
+        self.timing.setObjectName("caption")
+        self.previous = QPushButton("Ctrl    ←")
+        self.counter = QPushButton()
+        self.next_page = QPushButton("Ctrl    →")
+        for b, tip in ((self.previous, "Предыдущая подсказка"), (self.counter, "История вопросов"),
+                       (self.next_page, "Следующая подсказка")):
+            b.setObjectName("counter" if b == self.counter else "nav")
+            b.setFixedSize(76, 33)
+            b.setAccessibleName(tip)
+            b.setToolTip(tip)
+            b.setCursor(Qt.PointingHandCursor)
+        self.previous.clicked.connect(lambda: self.chat.go(self.chat.index-1))
+        self.next_page.clicked.connect(lambda: self.chat.go(self.chat.index+1))
+        self.counter.clicked.connect(self.show_history)
+        bar.addWidget(self.previous)
+        self.actions = QHBoxLayout()
+        self.actions.setSpacing(1)
+        bar.addLayout(self.actions)
+        bar.addStretch()
+        left = QWidget()
+        right = QWidget()
+        self.labels = (left, right)
+        for box, widget in ((left, self.mode), (right, self.timing)):
+            inside = QHBoxLayout(box)
+            inside.setContentsMargins(0, 0, 0, 0)
+            inside.addWidget(widget)
+        bar.addWidget(left)
+        bar.addSpacing(10)
+        bar.addWidget(self.counter)
+        bar.addSpacing(10)
+        bar.addWidget(right)
+        bar.addStretch()
+        bar.addSpacing(53)
+        bar.addWidget(self.next_page)
+        self.bottom = bottom
+        layout.addWidget(bottom)
+
+    def scroll(self, direction):
+        bar = self.chat.verticalScrollBar()
+        bar.setValue(bar.value() + direction * max(55, bar.pageStep() // 3))
+
+    def submit_line(self):
+        if self.question.toPlainText().strip():
+            self.manual.click()
+        else:
+            self.ask.click()
+
+    def page_changed(self, current, total):
+        if self.auto_height and self.shade.isHidden() and not self.isMaximized():
+            self.adjust_height(bool(total))
+        self.counter.setText(f"{current}/{total}")
+        self.counter.setEnabled(bool(total))
+        self.previous.setEnabled(current > 1)
+        self.next_page.setEnabled(current < total)
+        while self.actions.count():
+            self.actions.takeAt(0).widget().hide()
+        if current:
+            for item in self.chat.pages[current-1]:
+                self.actions.addWidget(item.action)
+                item.action.show()
+
+    def show_history(self):
+        menu = QMenu(self)
+        for index, page in enumerate(self.chat.pages):
+            text = " ".join(page[0].source.split())
+            title = text[:52] + ("…" if len(text) > 52 else "")
+            act = menu.addAction(f"{index+1}. " + title.replace("&", "&&"))
+            act.setCheckable(True)
+            act.setChecked(index == self.chat.index)
+            act.triggered.connect(lambda _, i=index: self.chat.go(i))
+        menu.setAttribute(Qt.WA_DeleteOnClose)
+        menu.popup(self.counter.mapToGlobal(self.counter.rect().topLeft()))
+
+    def set_opacity(self, value):
+        self.opacity = value
+        self.setWindowOpacity(value / 100)
+
+    def dismiss(self):
+        if self.shade.isHidden():
+            return False
+        self.quick.hide()
+        self.settings.hide()
+        self.shade.hide()
+        self.setWindowOpacity(self.opacity / 100)
+        self.body.setEnabled(True)
+        if self.auto_height and not self.isMaximized():
+            self.adjust_height(bool(self.chat.pages))
+        self.menu_button.setFocus(Qt.OtherFocusReason)
+        return True
+
+    def toggle_menu(self):
+        if not self.shade.isHidden():
+            self.dismiss()
+            return
+        if self.auto_height and not self.isMaximized():
+            self.adjust_height(True)
+        self.shade.setStyleSheet("background:transparent;")
+        self.shade.show()
+        self.quick.show()
+        self.quick.open_settings.setFocus(Qt.OtherFocusReason)
+
+    def show_settings(self):
+        self.quick.hide()
+        self.shade.setStyleSheet("background:rgba(6,9,18,125);")
+        self.shade.show()
+        self.settings.show()
+        self.settings.dismiss.setFocus(Qt.OtherFocusReason)
+        self.setWindowOpacity(1)
+
+    def reset_size(self):
+        self.auto_height = True
+        if self.isMaximized():
+            self.showNormal()
+        available = self.screen().availableGeometry()
+        self.resize(min(912, available.width()-16), self.compact_height)
+        if hasattr(self, "settings"):
+            self.adjust_height(True)
+
+    def adjust_height(self, full):
+        available = self.screen().availableGeometry()
+        height = min(680, available.height()-16) if full else self.compact_height
+        if self.height() != height:
+            self.resize(self.width(), height)
+            if self.isVisible() and self.y() + height > available.bottom():
+                self.move(self.x(), max(available.top(), available.bottom()-height))
+
+    def place(self):
+        self.body.setGeometry(self.rect().adjusted(5, 4, -5, -4))
+        small = self.width() < 780
+        tiny = self.width() < 625
+        self.meter.setVisible(not tiny)
+        self.ask.setText("Спросить" if small else "Спросить   Ctrl  ↵")
+        self.screen_task.setText("Скриншот" if small else "Скриншот   Ctrl  ⇧  ↵")
+        self.ask.setFixedWidth(113 if small else 162)
+        self.screen_task.setFixedWidth(117 if small else 194)
+        pad = 7 if tiny else 50
+        self.end_space.setContentsMargins(pad, 0, pad, 0)
+        self.bottom.setFixedHeight(47 if self.height() < 540 else 60)
+        for box in self.labels:
+            box.setFixedWidth(0 if tiny else 114)
+        self.mode.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.shade.setGeometry(self.rect())
+        height = min(557, self.height()-68)
+        self.quick.setGeometry(self.width()-373, 56, 360, height)
+        self.settings.setGeometry(self.rect().adjusted(9, 8, -9, -8))
+        self.settings.compact(self.width() < 675)
+
+    def resizeEvent(self, event):
+        if hasattr(self, "settings"):
+            self.place()
+        super().resizeEvent(event)
+
+    def paintEvent(self, event):
+        paint_surface(self)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.position().y() < 62:
+            self.showNormal() if self.isMaximized() else self.showMaximized()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.LeftButton:
+            return
+        x, y = event.position().x(), event.position().y()
+        edges = Qt.Edge(0)
+        if x <= 6:
+            edges |= Qt.LeftEdge
+        elif x >= self.width()-7:
+            edges |= Qt.RightEdge
+        if y <= 6:
+            edges |= Qt.TopEdge
+        elif y >= self.height()-7:
+            edges |= Qt.BottomEdge
+        if edges and not self.isMaximized():
+            self.auto_height = False
+            self.windowHandle().startSystemResize(edges)
+        elif y < 62 or y > self.height()-60:
+            self.windowHandle().startSystemMove()

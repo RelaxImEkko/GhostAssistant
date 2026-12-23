@@ -62,6 +62,18 @@ class SessionChecks(unittest.TestCase):
             self.worker.respond(request, "hi", "", "")
         self.assertEqual(self.events, [(request, "piece", "first")])
 
+    def test_technical_reply_requests_outline_before_details(self):
+        for enabled in (True, False):
+            self.worker.detailed = enabled
+            ident = self.worker.replace("Что такое React?")
+            with patch("app.session.stream_answer", return_value=[(0, "Текст")]) as gen:
+                self.worker.respond(ident, "Что такое React?", "", "")
+            self.assertEqual(gen.call_count, 3 if enabled else 1)
+            answer = "".join(v for i, t, v in self.events if i == ident and t == "piece")
+            self.assertEqual("Подробный ответ" in answer, enabled)
+            self.assertEqual("Ключевые моменты" in answer, enabled)
+            self.assertTrue(answer.startswith("Текст"))
+
     def test_all_questions_reach_model_in_order(self):
         dialogue = Dialogue()
         dialogue.hear(2, "Как работает кэш?")

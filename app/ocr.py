@@ -121,9 +121,36 @@ async def extract(data, width, height, mode):
     return format_lines(rows)
 
 
-if __name__ == "__main__":
+def pipe(stream, handle, mode):
+    """Windowed Python may omit sys.std* even when Qt supplies redirected pipes."""
+    if stream is not None:
+        return stream.buffer
+    import ctypes
+    import msvcrt
+    import os
+    get_handle = ctypes.windll.kernel32.GetStdHandle
+    get_handle.restype = ctypes.c_void_p
+    flags = os.O_BINARY | (os.O_RDONLY if mode == "rb" else os.O_WRONLY)
+    return os.fdopen(msvcrt.open_osfhandle(get_handle(handle), flags), mode)
+
+
+def main(args):
+    if len(args) != 3 or args[2] not in ("auto", "en-US", "ru"):
+        return 2
+    width, height = map(int, args[:2])
+    if not (0 < width <= 3000 and 0 < height <= 2400):
+        return 2
     # Initialize Qt before importing WinRT, in this isolated worker only.
     from PySide6.QtGui import QGuiApplication
     app = QGuiApplication([])
-    width, height = map(int, sys.argv[1:3])
-    sys.stdout.buffer.write(asyncio.run(extract(sys.stdin.buffer.read(), width, height, sys.argv[3])).encode())
+    pixels = pipe(sys.stdin, -10, "rb").read(width * height * 4)
+    if len(pixels) != width * height * 4:
+        return 2
+    output = pipe(sys.stdout, -11, "wb")
+    output.write(asyncio.run(extract(pixels, width, height, args[2])).encode("utf-8"))
+    output.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

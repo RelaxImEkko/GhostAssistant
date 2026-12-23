@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
 
-from .answers import (CONTEXT_INSTRUCTIONS, INSTRUCTIONS, REFERENCE_INSTRUCTIONS,
+from .answers import (CONTEXT_INSTRUCTIONS, DETAILS, INSTRUCTIONS, OUTLINE, REFERENCE_INSTRUCTIONS,
                       SERIES_INSTRUCTIONS, stream_answer)
-from .engines import LOCAL, answer_engine, speech_engine
+from .engines import AUDIO, HOME, answer_engine, speech_engine
 from .grounding import Evidence
 from .phrasing import compose
 from .profile import Profile
@@ -33,6 +33,7 @@ class Session(QThread):
         self.shutdown = threading.Event()
         self.changed = threading.Condition()
         self.current = 0
+        self.detailed = True
         self.pending = None
         self.processes = []
         self.russian = None
@@ -56,7 +57,7 @@ class Session(QThread):
     def run(self):
         try:
             self.status.emit("Загрузка GigaAM…")
-            warmup = LOCAL / "audio/00.wav"
+            warmup = AUDIO / "00.wav"
             try:
                 self.russian = RussianSpeech()
                 if warmup.is_file():
@@ -86,7 +87,7 @@ class Session(QThread):
         except Exception as exc:
             if not self.shutdown.is_set():
                 if isinstance(exc, FileNotFoundError):
-                    self.failed.emit("Нет файла модели или движка. Проверьте D:\\InterviewAssistant.")
+                    self.failed.emit(f"Нет файла модели или движка. Проверьте папку {HOME}.")
                 else:
                     self.failed.emit("Не удалось запустить модели. Закройте другие копии и повторите.")
         finally:
@@ -160,27 +161,49 @@ class Session(QThread):
                     self.update.emit(ident, "piece", compose([fact]))
                 else:
                     sub = QuestionGroup((part,), (group.context + "\n" + "\n".join(group.parts[:i-1]))[-850:])
-                    self.explain(ident, llm, sub, evidence)
+                    self.explain(ident, llm, sub, evidence, brief=True)
         else:
             self.explain(ident, llm, group, evidence)
         if ident == self.current:
             self.update.emit(ident, "done", "")
 
-    def explain(self, ident, llm, group, evidence):
+    def explain(self, ident, llm, group, evidence, brief=False):
         multiple = len(group.parts) > 1
-        instructions = SERIES_INSTRUCTIONS if multiple else INSTRUCTIONS
-        if "Кандидат — " in group.context:
-            instructions += CONTEXT_INSTRUCTIONS
+        outline = self.detailed and not brief
+        instructions = OUTLINE if outline else INSTRUCTIONS
+        if multiple:
+            instructions = SERIES_INSTRUCTIONS
+        suffix = CONTEXT_INSTRUCTIONS if "Кандидат — " in group.context else ""
+        suffix += REFERENCE_INSTRUCTIONS
         reference = evidence.reference(group.text)
         prompt = group.prompt
         if reference:
             prompt += "\n\nМатериалы для справки\n" + reference
-        answer = stream_answer(llm, prompt, instructions=instructions + REFERENCE_INSTRUCTIONS,
-                               max_tokens=min(640, 120 * len(group.parts)) if multiple else 160)
-        for _, piece in answer:
+        limit = min(640, 120 * len(group.parts)) if multiple else (200 if outline else 160)
+        sections = [("", instructions, limit)]
+        if outline:
+            sections.extend(DETAILS)
+        notes = ""
+        for header, guide, budget in sections:
             if ident != self.current:
                 return
-            self.update.emit(ident, "piece", piece)
+            first = True
+            extra = "\n\nУже показанные тезисы для связности ответа\n" + notes[:520] if notes else ""
+            response = stream_answer(llm, prompt + extra, instructions=guide + suffix, max_tokens=budget)
+            for _, piece in response:
+                if ident != self.current:
+                    return
+                if not header:
+                    notes += piece
+                if first and header:
+                    piece = piece.lstrip()
+                    if not piece:
+                        continue
+                    piece = "\n\n" + header + "\n" + piece
+                first = False
+                self.update.emit(ident, "piece", piece)
+            if first:
+                break
 
 
 class Transcriber(QThread):

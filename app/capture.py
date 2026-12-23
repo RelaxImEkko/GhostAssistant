@@ -65,7 +65,7 @@ class Region(QWidget):
             painter.setPen(QColor("#edfaf6"))
             painter.drawText(panel, Qt.AlignCenter, "Выделите условие мышью     •     Esc для отмены")
         else:
-            painter.setPen(QPen(QColor("#65e4c2"), 2))
+            painter.setPen(QPen(QColor("#99abd8"), 2))
             painter.drawRect(self.rect_selected)
         painter.end()
 
@@ -79,8 +79,9 @@ class Capture:
         self.timer.timeout.connect(self.grab)
         self.pending = None
 
-    def start(self):
-        for screen in QGuiApplication.screens():
+    def start(self, monitor=None):
+        screens = QGuiApplication.screens()
+        for screen in [s for s in screens if s.name() == monitor] or screens:
             layer = Region(screen)
             layer.selected.connect(self.accept)
             layer.cancelled.connect(self.cancel)

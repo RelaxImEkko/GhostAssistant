@@ -5,9 +5,16 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
 
-MINT = "#65e4c2"
-INK = "#0e1b19"
+MINT = "#99abd8"
+INK = "#182035"
 PATHS = {
+    "gear": "M10 2h4l.6 3 2 .9 2.5-1.6 2 3.5-2.2 2 .2 2.2 2.6 1.7-1.7 3.7-3-.6-1.8 1.3-.1 3.2H9l-.2-3.1-1.8-1.4-3 .6-1.7-3.7L5 12l.2-2.2-2.2-2 2-3.5 2.5 1.6 2-.9zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+    "person": "M5 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v3M16 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+    "book": "M12 5Q8 2 2 4v15q6-2 10 1 4-3 10-1V4Q16 2 12 5v15",
+    "monitor": "M2 4h20v14H2zM12 18v3M8 21h8",
+    "menu": "M5 6h14M5 12h14M5 18h14",
+    "expand": "M4 5h16v14H4z",
+    "back": "M20 12H4m7 7-7-7 7-7",
     "screen": "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 9h8m-8 3h8m-8 3h5",
     "code": "M8 6l-6 6 6 6m8-12 6 6-6 6M14 4l-4 16",
     "wave": "M3 10v4m4-8v12m5-15v18m5-14v10m4-8v6",
@@ -34,9 +41,9 @@ PATHS = {
 }
 
 
-def icon(name, color="#ccd5e2"):
+def icon(name, color="#c0c2df"):
     mark = name == "wave"
-    bg = '<rect width="24" height="24" rx="7" fill="#65e4c2"/>' if mark else ""
+    bg = '<rect width="24" height="24" rx="7" fill="#99abd8"/>' if mark else ""
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{bg}'
            f'<path d="{PATHS[name]}" stroke="{color}" stroke-width="1.8" fill="none" '
            'stroke-linecap="round" stroke-linejoin="round"/></svg>')
@@ -49,7 +56,7 @@ def icon(name, color="#ccd5e2"):
 
 
 def button(symbol, label, tip, primary=False):
-    b = QPushButton(icon(symbol, INK if primary else "#ccd5e2"), label)
+    b = QPushButton(icon(symbol, INK if primary else "#c0c2df"), label)
     b.setAccessibleName(tip)
     b.setToolTip(tip)
     b.setCursor(Qt.PointingHandCursor)
@@ -87,6 +94,27 @@ class Meter(QWidget):
             amp = self.samples[-i-1] if i < len(self.samples) else 0
             x = self.width() - 3 - i * 5
             h = max(.5, amp * (center-2))
-            p.setPen(QPen(QColor(MINT if amp else "#465063"), 2.6, Qt.SolidLine, Qt.RoundCap))
+            p.setPen(QPen(QColor(MINT if amp else "#73758c"), 2.6, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(x, center-h), QPointF(x, center+h))
+        p.end()
+
+class Dots(Meter):
+    """The seven audio samples in the compact toolbar."""
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(86, 44)
+        self.setAccessibleName("Уровень звука в наушниках")
+        self.setToolTip("Уровень звука в наушниках")
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(220, 224, 255, 17))
+        p.drawRoundedRect(self.rect(), 22, 22)
+        p.setPen(QPen(QColor("#c1c3d6"), 3, Qt.SolidLine, Qt.RoundCap))
+        for i in range(7):
+            level = self.samples[-i-1] if i < len(self.samples) else 0
+            x, h = self.width()/2 + (3-i)*5.5, max(.1, level*12)
+            p.drawLine(QPointF(x, 22-h), QPointF(x, 22+h))
         p.end()

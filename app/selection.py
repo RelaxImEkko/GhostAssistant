@@ -1,11 +1,11 @@
 """Review one crop in memory before submitting any text."""
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import QComboBox, QDialog, QLabel, QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout
 
+from .startup import ocr_command
 from .tasks import LANGUAGES, MAX_TEXT, ScreenTask
 from .ui import button
 from .window import label, row
@@ -19,13 +19,15 @@ def prepare(image):
 
 class TaskEditor(QDialog):
     RETAKE = 2
+    ADD = 3
 
-    def __init__(self, image, parent=None, *, task=None):
+    def __init__(self, image, parent=None, *, task=None, multi=False, previous=None):
         super().__init__(parent)
         self.setWindowTitle("Реплика  •  Задача с экрана")
         self.setMinimumSize(550, 455)
         self.resize(790, 654 if image else 480)
         self.image = image if image is not None else QImage()
+        self.prefix = previous.text + "\n\n" if previous else ""
         self.task = self.process = None
         self.closed = False
         layout = QVBoxLayout(self)
@@ -67,6 +69,11 @@ class TaskEditor(QDialog):
         self.language.setFixedSize(128, 35)
         self.solve = button("send", "Решить", "Отправить проверенный текст   Ctrl+Enter", True)
         self.retake = button("screen", "Заново", "Выделить другую область")
+        self.more = button("screen", "Добавить фрагмент", "Выделить ещё одну область")
+        self.more.setVisible(multi)
+        self.more.setAutoDefault(False)
+        self.more.clicked.connect(self.add_fragment)
+        layout.addWidget(self.more, 0, Qt.AlignLeft)
         cancel = QPushButton("Отмена")
         cancel.setFixedHeight(38)
         row(layout, label("Язык кода"), self.language, None, self.retake, cancel, self.solve)
@@ -81,6 +88,9 @@ class TaskEditor(QDialog):
         if task:
             self.text.setPlainText(task.text)
             self.language.setCurrentText(task.language)
+        elif previous:
+            self.language.setCurrentText(previous.language)
+            self.text.setPlainText(previous.text)
         if not self.image.isNull():
             self.scale_preview()
             self.recognize()
@@ -104,6 +114,7 @@ class TaskEditor(QDialog):
         self.counter.setText(f"{len(value)} / {MAX_TEXT}")
         self.counter.setStyleSheet("color:#ffa799;" if len(value) > MAX_TEXT else "")
         self.solve.setEnabled(not self.process and bool(value.strip()) and len(value) <= MAX_TEXT)
+        self.more.setEnabled(self.solve.isEnabled() and len(value) + 2 < MAX_TEXT)
         self.mode.setEnabled(not self.process and not self.text.document().isModified())
         self.text.setReadOnly(self.process is not None)
 
@@ -118,8 +129,7 @@ class TaskEditor(QDialog):
         proc.finished.connect(self.finished_ocr)
         proc.errorOccurred.connect(self.failed_ocr)
         QTimer.singleShot(16000, proc, proc.kill)
-        proc.start(str(Path(sys.executable).with_name("python.exe")),
-                   ["-X", "utf8", "-m", "app.ocr", str(image.width()), str(image.height()), self.mode.currentData()])
+        proc.start(*ocr_command(image.width(), image.height(), self.mode.currentData()))
         proc.write(bytes(image.constBits()))
         proc.closeWriteChannel()
 
@@ -133,7 +143,7 @@ class TaskEditor(QDialog):
         proc, self.process = self.process, None
         result = bytes(proc.readAllStandardOutput()).decode("utf-8", "replace") if not code else ""
         proc.deleteLater()
-        self.text.setPlainText(result)
+        self.text.setPlainText((self.prefix + result).rstrip())
         if code:
             self.status.setText("Не удалось запустить OCR. Проверьте языки Windows или введите текст вручную.")
         elif not result.strip():
@@ -142,6 +152,11 @@ class TaskEditor(QDialog):
             self.status.setText("Сверьте числа, знаки и отступы. Модель получит только исправленный текст.")
         self.update_buttons()
         self.text.setFocus()
+
+    def add_fragment(self):
+        if self.more.isEnabled():
+            self.task = ScreenTask(self.text.toPlainText(), self.language.currentText())
+            self.done(self.ADD)
 
     def confirm(self):
         if self.solve.isEnabled():

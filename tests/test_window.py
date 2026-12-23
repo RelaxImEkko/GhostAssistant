@@ -228,11 +228,16 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(w.chat.items), 12)
         self.assertEqual(w.chat.items[1].body.toPlainText(), "Ответ 0")
         self.assertEqual(w.chat.answer, "Ответ 5")
-        self.assertLess(w.chat.items[0].x(), w.chat.items[1].x())
+        self.assertTrue(w.chat.items[0].isHidden())
+        self.assertTrue(w.chat.items[-1].isVisible())
+        self.assertEqual(w.counter.text(), "6/6")
         scroll = w.chat.verticalScrollBar()
-        self.assertGreater(scroll.maximum(), 0)
-        self.assertEqual(scroll.value(), scroll.maximum())
-        scroll.setValue(0)
+        self.assertEqual(scroll.value(), 0)
+        w.previous.click()
+        self.assertEqual(w.counter.text(), "5/6")
+        w.chat.go(0)
+        self.assertFalse(w.previous.isEnabled())
+        self.assertTrue(w.chat.items[0].isVisible())
         w.chat.items[0].action.click()
         self.assertEqual(w.question.toPlainText(), "Вопрос номер 0")
         with patch("app.main.QApplication") as app:
@@ -243,9 +248,96 @@ class WindowTests(unittest.TestCase):
         for _ in range(6):
             self.app.processEvents()
         self.assertEqual(scroll.value(), 0)
-        self.assertTrue(all(not item.body.verticalScrollBar().maximum() for item in w.chat.items))
+        self.assertTrue(all(not item.body.verticalScrollBar().maximum() for item in w.chat.items[-2:]))
         w.stop.click()
         self.assertFalse(w.chat.items)
+
+    def test_paging_during_generation_keeps_stream_on_its_own_page(self):
+        w = self.w
+        w.chat.begin("Первый")
+        w.chat.append("Раз")
+        w.chat.begin("Второй")
+        w.chat.append("- **Два**")
+        w.previous.click()
+        w.chat.append("\n\n## Подробный ответ\nТри <b>текст</b>")
+        self.assertEqual(w.counter.text(), "1/2")
+        self.assertEqual(w.chat.items[1].body.toPlainText(), "Раз")
+        self.assertTrue(w.chat.items[-1].isHidden())
+        w.next_page.click()
+        self.assertEqual(w.counter.text(), "2/2")
+        self.assertIn("• Два", w.chat.items[-1].body.toPlainText())
+        self.assertNotIn("**", w.chat.items[-1].body.toPlainText())
+        self.assertIn("<b>текст</b>", w.chat.items[-1].body.toPlainText())
+        self.assertFalse(w.next_page.isEnabled())
+        w.chat.begin("Второй с уточнением", extend=True)
+        self.assertEqual(w.counter.text(), "2/2")
+        self.assertFalse(w.chat.answer)
+        w.chat.clear()
+        self.assertEqual(w.counter.text(), "0/0")
+
+    def test_compact_toolbar_and_menu(self):
+        w = self.w
+        for width in (540, 912):
+            w.resize(width, 535)
+            self.app.processEvents()
+            self.assertLess(w.ask.geometry().right(), w.screen_task.x())
+            self.assertEqual(w.manual.text(), "Получить ответ")
+            self.assertFalse(w.devices.isVisible())
+            w.menu_button.click()
+            self.app.processEvents()
+            self.assertTrue(w.devices.isVisible())
+            w.quick.open_settings.click()
+            w.settings.group.button(1).click()
+            self.app.processEvents()
+            self.assertTrue(w.resume_button.isVisible())
+            w.settings.dismiss.click()
+        w.question.setPlainText("Что такое SQL?")
+        QTest.keyClick(w.question, Qt.Key_Return)
+        self.assertEqual(w.chat.question, "Что такое SQL?")
+
+    def test_empty_input_allows_history_navigation_after_typing(self):
+        w = self.w
+        w.chat.begin("Первый")
+        w.chat.append("Один")
+        w.chat.begin("Второй")
+        w.chat.append("Два")
+        w.question.setFocus()
+        QTest.keyClick(w.question, Qt.Key_Left, Qt.ControlModifier)
+        self.assertEqual(w.counter.text(), "1/2")
+        QTest.keyClick(w.question, Qt.Key_Right, Qt.ControlModifier)
+        self.assertEqual(w.counter.text(), "2/2")
+        w.question.setPlainText("Мой черновик")
+        QTest.keyClick(w.question, Qt.Key_Left, Qt.ControlModifier)
+        self.assertEqual(w.counter.text(), "2/2")
+
+    def test_quick_settings_apply_to_new_requests(self):
+        from app.profile import Profile
+        w = self.w
+        w.profile = Profile("Знаю SQL")
+        w.knowledge.click()
+        w.prompt_style.setCurrentIndex(1)
+        w.question.setPlainText("Как работает JOIN?")
+        w.manual.click()
+        self.assertEqual(w.worker.pending[3], Profile())
+        self.assertFalse(w.worker.detailed)
+        self.assertEqual(w.profile.resume, "Знаю SQL")
+        w.knowledge.click()
+        w.prompt_style.setCurrentIndex(0)
+        self.assertTrue(w.worker.detailed)
+
+    def test_extra_screen_fragment_keeps_only_corrected_text(self):
+        from app.selection import TaskEditor
+        from app.tasks import ScreenTask
+        w = self.w
+        w.multi.click()
+        editor = TaskEditor(None, w, task=ScreenTask("Первая часть", "Python"), multi=True)
+        editor.text.setPlainText("Первая часть с правкой")
+        editor.more.click()
+        self.assertEqual(editor.result(), editor.ADD)
+        self.assertEqual(editor.task, ScreenTask("Первая часть с правкой", "Python"))
+        self.assertTrue(editor.image.isNull())
+        self.assertFalse(editor.text.toPlainText())
+        editor.deleteLater()
 
     def test_transcription_error_does_not_clear_previous_answer(self):
         self.w.listen.click()

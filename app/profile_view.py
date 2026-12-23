@@ -33,8 +33,8 @@ class ProfileDialog(QDialog):
         self.setMinimumSize(540, 480)
         self.setStyleSheet("""
             QTabWidget::pane { border: none; }
-            QTabBar::tab { background: #1b202c; padding: 9px 16px; color: #b7c3d6; }
-            QTabBar::tab:selected { background: #193733; color: #84ecd1; border-bottom: 2px solid #65e4c2; }
+            QTabBar::tab { background: #2b3146; padding: 9px 16px; color: #c0c6de; }
+            QTabBar::tab:selected { background: #405279; color: #f0f3ff; border-bottom: 2px solid #aebfe8; }
             QCheckBox { color: #e2e8f4; }
             QPlainTextEdit { font-size: 15px; }
         """)

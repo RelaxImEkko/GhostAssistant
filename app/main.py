@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from .audio import Loopback, outputs
 from .buffer import MIN_RMS
 from .capture import Capture
-from .engines import LOCAL
+from .engines import AUDIO, LOCAL
 from .hotkeys import Hotkeys
 from .microphone import VoiceInput
 from .profile import Profile, load_profile
@@ -20,12 +20,12 @@ from .segments import Segmenter
 from .selection import TaskEditor
 from .session import Session, SpokenQuestion, Transcriber
 from .tasks import ScreenTask
-from .ui import icon, INK
+from .ui import icon
 from .window import Window
 
 DEFAULT_NOTE = "Диалог хранится в памяти до остановки сеанса"
-AUTO_NOTE = "Если вопрос пропущен, нажмите «По звуку»."
-MANUAL_NOTE = "После вопроса нажмите «По звуку». В памяти последние 10 секунд."
+AUTO_NOTE = "Если вопрос пропущен, нажмите «Спросить»."
+MANUAL_NOTE = "После вопроса нажмите «Спросить». В памяти последние 10 секунд."
 ANSWER_PAUSE = 1.0  # From last voice frame, including VAD and transcription time.
 
 
@@ -35,6 +35,7 @@ class Assistant(Window):
         self.audio = None
         self.live = self.testing = self.loaded = self.busy = False
         self.reviewing = self.solving = False
+        self.fragments = None
         self.capture = Capture(self, self.captured)
         self.closing = False
         self.ident = 0
@@ -72,8 +73,7 @@ class Assistant(Window):
         self.refresh.clicked.connect(self.scan)
         self.devices.currentIndexChanged.connect(self.device_changed)
         self.question.textChanged.connect(self.question_changed)
-        self.question.submitted.connect(self.by_text)
-        QShortcut(QKeySequence("Escape"), self, activated=self.abort)
+        QShortcut(QKeySequence("Escape"), self, activated=lambda: self.dismiss() or self.abort())
         self.poll = QTimer(self, interval=50)
         self.poll.timeout.connect(self.tick)
         # A keypress on the final syllable may precede the last WASAPI packets.
@@ -81,6 +81,7 @@ class Assistant(Window):
         self.tail.timeout.connect(self.finish_audio)
         self.scan()
         self.update_keys()
+        self.prompt_style.currentIndexChanged.connect(self.change_format)
         try:
             self.profile = load_profile()
         except (ValueError, OSError):
@@ -97,6 +98,9 @@ class Assistant(Window):
     def configure(self):
         self.hotkeys.configure()
         self.update_keys()
+
+    def change_format(self):
+        self.worker.detailed = self.prompt_style.currentIndex() == 0
 
     def show_profile_state(self):
         loaded = bool(self.profile.resume)
@@ -128,8 +132,10 @@ class Assistant(Window):
 
     def update_keys(self):
         answer, pause, cancel, screen = self.hotkeys.names
+        for label, name in zip(self.settings.bindings, self.hotkeys.names):
+            label.setText(name)
         self.screen_task.setToolTip("Выделить задачу на экране   " + screen)
-        self.ask.setToolTip("Ответить по звуку   " + answer)
+        self.ask.setToolTip("Спросить по звуку   " + answer)
         self.listen.setToolTip("Слушать / пауза   " + pause)
         self.cancel.setToolTip("Отменить запрос   " + cancel)
         self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\n"
@@ -168,7 +174,7 @@ class Assistant(Window):
         self.devices.setToolTip(self.devices.currentText())
         if self.live:
             self.pause()
-            self.note.setText("Устройство изменилось. Нажмите «Слушать» для нового захвата.")
+            self.note.setText("Устройство изменилось. Нажмите ▶ для нового захвата.")
         else:
             self.note.setText(DEFAULT_NOTE)
         self.enable_actions()
@@ -179,13 +185,13 @@ class Assistant(Window):
         if self.live and not self.testing:
             self.voice.start(self.audio)
         elif self.microphones.currentData():
-            self.note.setText("Микрофон включится вместе с «Слушать». Ваша речь нужна только для контекста.")
+            self.note.setText("Микрофон включится после нажатия ▶. Ваша речь нужна только для контекста.")
         else:
             self.note.setText(DEFAULT_NOTE)
 
     def question_changed(self):
         lines = self.question.document().lineCount()
-        self.question.setFixedHeight(min(108, max(50, 26 + 22 * lines)))
+        self.question.setFixedHeight(min(108, max(38, 17 + 21 * lines)))
         self.enable_actions()
 
     def enable_actions(self):
@@ -201,6 +207,12 @@ class Assistant(Window):
         self.screen_task.setEnabled(self.loaded and not self.testing and not self.reviewing and not self.solving)
         self.ask.setEnabled(self.live and self.loaded and not self.testing and not self.reviewing)
         self.manual.setEnabled(self.loaded and not self.testing and bool(self.question.toPlainText().strip()))
+        self.cancel.setVisible(self.cancel.isEnabled())
+        self.chat.streaming(self.busy and not self.tail.isActive())
+        self.mode.setVisible(self.live)
+        self.timing.setVisible(self.busy or self.waiting is not None)
+        self.chat.hint.setText("Слушаю звук из наушников" if self.live else
+                               "Нажмите ▶ для захвата звука или введите вопрос сверху")
 
     def on_ready(self):
         self.loaded = True
@@ -231,8 +243,8 @@ class Assistant(Window):
             return
         self.live = True
         self.mode.setText("Слушаю")
-        self.listen.setText("Пауза")
-        self.listen.setIcon(icon("pause", INK))
+        self.listen.setAccessibleName("Приостановить захват звука")
+        self.listen.setIcon(icon("pause", "#f7f8ff"))
         self.listening_hint()
         if not demo:
             self.voice.start(self.audio)
@@ -256,8 +268,6 @@ class Assistant(Window):
         self.enable_actions()
 
     def change_auto(self, enabled):
-        self.auto.setIcon(icon("check" if enabled else "minus"))
-        self.auto.setText("Автоответ" if enabled else "Автоответ выкл.")
         if self.busy and self.automatic_request:
             self.abort()
         self.discard_speech()
@@ -283,8 +293,8 @@ class Assistant(Window):
         self.meter.samples.clear()
         self.meter.update()
         self.mode.setText("Пауза")
-        self.listen.setText("Слушать")
-        self.listen.setIcon(icon("play", INK))
+        self.listen.setAccessibleName("Начать захват звука")
+        self.listen.setIcon(icon("play", "#f7f8ff"))
         self.note.setText("Захват на паузе. Буфер очищен.")
         self.enable_actions()
 
@@ -307,7 +317,7 @@ class Assistant(Window):
         self.enable_actions()
         try:
             name = "00.wav" if self.recognizer.currentData() else "04.wav"
-            self.audio.play_example(self.devices.currentData(), LOCAL / "audio" / name)
+            self.audio.play_example(self.devices.currentData(), AUDIO / name)
         except (OSError, ValueError):
             self.pause()
             self.note.setText("Не удалось воспроизвести пример. Проверьте выход и пробные записи.")
@@ -393,15 +403,19 @@ class Assistant(Window):
     def by_screen(self):
         if not self.screen_task.isEnabled() or QApplication.activeModalWidget():
             return
+        self.dismiss()
         self.abort()
         self.reviewing = True
         self.enable_actions()
-        self.capture.start()
+        self.capture.start(self.monitor.currentData())
 
     def captured(self, image):
         if self.closing:
             return
-        if image is None:
+        if image is None and self.fragments:
+            draft, self.fragments = self.fragments, None
+            self.review_task(draft)
+        elif image is None:
             self.reviewing = False
             self.note.setText("Выделение отменено.")
             self.enable_actions()
@@ -415,7 +429,9 @@ class Assistant(Window):
             self.abort()
         self.reviewing = True
         self.enable_actions()
-        editor = TaskEditor(image, self, task=task)
+        previous = self.fragments
+        editor = TaskEditor(image, self, task=task, multi=self.multi.isChecked(), previous=previous)
+        self.fragments = None
         if image is not None and image.isNull():
             editor.status.setText("Не удалось прочитать область. Выделите заново или вставьте текст.")
         result = editor.exec()
@@ -424,7 +440,13 @@ class Assistant(Window):
         self.enable_actions()
         if self.closing:
             return
-        if result == TaskEditor.RETAKE:
+        if result == TaskEditor.ADD:
+            self.fragments = editor.task
+            self.reviewing = True
+            self.enable_actions()
+            self.capture.start(self.monitor.currentData())
+        elif result == TaskEditor.RETAKE:
+            self.fragments = previous
             QTimer.singleShot(0, self.by_screen)
         elif editor.task:
             self.solve_task(editor.task)
@@ -450,7 +472,7 @@ class Assistant(Window):
             else:
                 self.finish_audio()
         elif not self.testing:
-            self.note.setText("Нажмите «Слушать» и дождитесь готовности моделей.")
+            self.note.setText("Дождитесь готовности моделей и нажмите ▶.")
 
     def finish_audio(self):
         self.tail.stop()
@@ -485,7 +507,8 @@ class Assistant(Window):
         self.busy = True
         self.started = time.monotonic() if since is None else since
         self.solving = isinstance(content, ScreenTask)
-        profile = Profile() if self.solving else replace(self.profile, spoken=tuple(self.dialogue.spoken))
+        base = self.profile if self.knowledge.isChecked() else Profile()
+        profile = Profile() if self.solving else replace(base, spoken=tuple(self.dialogue.spoken))
         self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData(), profile=profile)
         self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
@@ -498,6 +521,7 @@ class Assistant(Window):
             return
         if kind == "question":
             self.chat.begin(value)
+            self.chat.streaming(True)
             if self.live:
                 self.dialogue.remember(time.monotonic(), value)
             self.timing.setText("Готовлю ответ…")
@@ -587,10 +611,10 @@ class Assistant(Window):
 
 
 def main():
-    app = QApplication(sys.argv)
+    app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setApplicationName("Реплика")
-    LOCAL.mkdir(exist_ok=True)
+    LOCAL.mkdir(exist_ok=True, parents=True)
     lock = QLockFile(str(LOCAL / "live.lock"))
     if not lock.tryLock(0):
         QMessageBox.information(None, "Реплика", "Приложение уже запущено. Откройте его на панели задач.")

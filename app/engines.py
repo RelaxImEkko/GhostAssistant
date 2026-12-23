@@ -9,11 +9,15 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-HOME = Path(os.environ.get("INTERVIEW_HOME", "D:/InterviewAssistant"))
+from .startup import paths
+
+RUNTIME = paths()
+HOME = RUNTIME.home
 MODELS = HOME / "models"
 WHISPER = HOME / "bin/whisper/Release/whisper-server.exe"
 LLAMA = HOME / "bin/llama/llama-server.exe"
-LOCAL = Path(__file__).resolve().parents[1] / ".local"
+LOCAL = RUNTIME.local
+AUDIO = RUNTIME.audio
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SESSION_KEY = secrets.token_urlsafe(32)
 
