@@ -1,5 +1,6 @@
 import threading
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from PySide6.QtCore import QThread, Signal
@@ -13,6 +14,7 @@ from .profile import Profile
 from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
 from .tasks import ScreenTask, TASK_INSTRUCTIONS, TASK_TOKENS
+from .vision import ScreenFrame, analyze, vision_engine
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class Session(QThread):
         self.changed = threading.Condition()
         self.current = 0
         self.detailed = True
+        self.vision_stack = ExitStack()
+        self.vision_server = None
         self.pending = None
         self.processes = []
         self.russian = None
@@ -50,6 +54,9 @@ class Session(QThread):
     def stop(self):
         self.shutdown.set()
         self.replace()
+        vision = self.vision_server
+        if vision and vision[1].poll() is None:
+            vision[1].terminate()
         for proc in self.processes.copy():
             if proc.poll() is None:
                 proc.terminate()
@@ -91,9 +98,18 @@ class Session(QThread):
                 else:
                     self.failed.emit("Не удалось запустить модели. Закройте другие копии и повторите.")
         finally:
+            self.vision_stack.close()
+            self.vision_server = None
             self.stt_url = None
             self.russian = None
             self.processes = []
+
+    def vision_url(self):
+        if self.vision_server and self.vision_server[1].poll() is None:
+            return self.vision_server[0]
+        self.vision_stack.close()
+        self.vision_server = self.vision_stack.enter_context(vision_engine(self.shutdown))
+        return self.vision_server[0]
 
     def listen(self, stt, llm):
         while not self.shutdown.is_set():
@@ -122,6 +138,9 @@ class Session(QThread):
             return recognize(stt or self.stt_url, audio, IT_TERMS)
 
     def respond(self, ident, content, stt, llm, use_russian=False, profile=Profile()):
+        if isinstance(content, ScreenFrame):
+            analyze(self, ident, content, llm)
+            return
         if isinstance(content, ScreenTask):
             if ident != self.current:
                 return

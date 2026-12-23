@@ -22,6 +22,7 @@ TASK_INSTRUCTIONS = (
 class ScreenTask:
     text: str
     language: str = "Авто"
+    automatic: bool = False
 
     def __post_init__(self):
         if not self.text.strip() or len(self.text) > MAX_TEXT or self.language not in LANGUAGES:

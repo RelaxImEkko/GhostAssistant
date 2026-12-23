@@ -47,7 +47,8 @@ QComboBox::drop-down {width:27px;border:0;}
 QComboBox QAbstractItemView, QMenu {background:@surface;color:#eef0ff;selection-background-color:rgba(184,197,225,18);
     padding:6px;border:1px solid #565656;}
 QMenu::item { padding:7px 14px;border-radius:6px;}
-QMenu::item:selected {background:rgba(255,255,255,8);}
+QMenu::item:selected {background:rgba(184,197,225,25);}
+QMenu::item:selected:hover, QComboBox QAbstractItemView::item:hover {background:transparent;}
 QMenu {menu-scrollable: 1;}
 QPlainTextEdit {border:1px solid #48516b; background:#252525; border-radius:9px;
     padding:7px 10px; font-size:15px;selection-background-color:#495a87;}

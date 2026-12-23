@@ -75,7 +75,7 @@ def speech_engine(size, threads=6, audio_ctx=0, shutdown=None):
                     "-bo", "1", "-bs", "1", "-ac", str(audio_ctx)], shutdown=shutdown)
 
 
-def answer_engine(shutdown=None):
+def nvidia_device():
     devices = subprocess.check_output([LLAMA, "--list-devices"], stderr=subprocess.STDOUT,
                                       creationflags=subprocess.CREATE_NO_WINDOW, text=True,
                                       encoding="utf-8", errors="replace", timeout=15)
@@ -83,6 +83,11 @@ def answer_engine(shutdown=None):
                    if "NVIDIA" in line and line.strip().startswith("Vulkan")), None)
     if not device:
         raise RuntimeError(f"NVIDIA Vulkan device missing. {devices}")
+    return device
+
+
+def answer_engine(shutdown=None):
+    device = nvidia_device()
     return serving(LLAMA, MODELS / "Qwen3-4B-Q4_K_M.gguf",
                    ["--device", device, "-ngl", "99", "-c", "2048", "-np", "1",
                     "-b", "256", "-ub", "128", "--no-ui", "--offline",

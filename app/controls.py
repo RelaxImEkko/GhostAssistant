@@ -124,7 +124,7 @@ class QuickPanel(QFrame):
         rule(body)
         owner.devices = selector("Выход звука")
         owner.microphones = selector("Мой микрофон для контекста")
-        owner.monitor = selector("Монитор для выделения области")
+        owner.monitor = selector("Монитор для снимка")
         self.monitors = owner.monitor
         self.refresh_monitors()
         app = QGuiApplication.instance()
@@ -143,9 +143,7 @@ class QuickPanel(QFrame):
         owner.auto = Switch("Автоответы", True)
         owner.knowledge = Switch("База знаний", True)
         owner.knowledge.setToolTip("Использовать загруженное резюме и вакансию")
-        owner.multi = Switch("Мульти-скриншот")
-        owner.multi.setToolTip("Добавлять несколько выделенных фрагментов в одно условие")
-        for control in (owner.auto, owner.knowledge, owner.multi):
+        for control in (owner.auto, owner.knowledge):
             setting(body, control.text(), control)
         rule(body)
         self.quit = action("close", "  Закрыть приложение", "Закрыть приложение", "quit", 40)
@@ -230,7 +228,7 @@ class Preferences(QFrame):
             self.pages.addWidget(scroll)
         self.group.idClicked.connect(self.pages.setCurrentIndex)
         nav.addStretch()
-        self.version = label("   Реплика   0.5.1")
+        self.version = label("   Реплика   0.5.2")
         nav.addWidget(self.version)
         self.hide()
 
@@ -260,7 +258,7 @@ class Preferences(QFrame):
         w.mic_meter = Meter()
         w.mic_meter.setFixedWidth(70)
         row(body, label("Микрофон", "section"), None, w.mic_meter, w.mic_status)
-        setting(body, "Экран", label("По запросу", "status"), "Только выделенный фрагмент")
+        setting(body, "Экран", label("По запросу", "status"), "Полный снимок выбранного экрана")
         w.refresh = button("refresh", "", "Обновить список устройств")
         w.demo = button("sound", "Пробный вопрос", "Тихо проиграть вопрос через выбранный выход и получить ответ")
         w.demo.clicked.connect(w.dismiss)
@@ -315,7 +313,7 @@ class Preferences(QFrame):
         body.addWidget(label("ИНСТРУКЦИЯ", "caption"))
         for title, tip in (("Начало разговора", "Выберите наушники в меню и нажмите ▶. Микрофон включается отдельно и даёт контекст для следующих ответов."),
                            ("Спросить", "Включите звук и нажмите «Спросить» после вопроса или введите текст и нажмите Ctrl+Enter. Enter добавляет строку."),
-                           ("Скриншот", "Выделите условие, проверьте текст и нажмите «Решить». При мульти-скриншоте можно добавить ещё один фрагмент."),
+                           ("Скриншот", "Нажмите «Скриншот». Окно на мгновение скроется, и модель автоматически разберёт изображение выбранного экрана."),
                            ("История", "Листайте ответы стрелками внизу. Нажмите на счётчик, чтобы выбрать вопрос. Карандаш вернёт вопрос в строку ввода."),
                            ("Управление окном", "Перетащите окно за верхний край или дважды нажмите на свободное место вверху, чтобы развернуть его. Esc закрывает настройки.")):
             body.addWidget(label(title, "section"))

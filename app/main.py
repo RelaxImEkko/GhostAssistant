@@ -19,6 +19,7 @@ from .segments import Segmenter
 from .selection import TaskEditor
 from .session import Session, SpokenQuestion, Transcriber
 from .tasks import ScreenTask
+from .vision import ScreenFrame
 from .ui import icon
 from .window import Window
 
@@ -34,7 +35,6 @@ class Assistant(Window):
         self.audio = None
         self.live = self.testing = self.loaded = self.busy = False
         self.reviewing = self.solving = False
-        self.fragments = None
         self.capture = Capture(self, self.captured)
         self.closing = False
         self.ident = 0
@@ -122,7 +122,7 @@ class Assistant(Window):
         answer, pause, cancel, screen = self.hotkeys.names
         for label, name in zip(self.settings.bindings, self.hotkeys.names):
             label.setText(name)
-        self.screen_task.setToolTip("Выделить задачу на экране   " + screen)
+        self.screen_task.setToolTip("Снять экран и получить ответ   " + screen)
         self.ask.setToolTip("Спросить по звуку   " + answer)
         self.listen.setToolTip("Слушать / пауза   " + pause)
         self.cancel.setToolTip("Отменить запрос   " + cancel)
@@ -399,46 +399,34 @@ class Assistant(Window):
     def captured(self, image):
         if self.closing:
             return
-        if image is None and self.fragments:
-            draft, self.fragments = self.fragments, None
-            self.review_task(draft)
-        elif image is None:
-            self.reviewing = False
-            self.note.setText("Выделение отменено.")
+        self.reviewing = False
+        if image is None or image.isNull():
+            self.note.setText("Снимок отменён." if image is None else "Не удалось получить снимок экрана.")
             self.enable_actions()
-        else:
-            self.review_task(image=image)
-
-    def review_task(self, task=None, *, image=None):
-        if task and not self.screen_task.isEnabled():
             return
-        if not self.reviewing:
-            self.abort()
+        self.discard_speech()
+        self.dialogue.clear()
+        title = ScreenTask("Скриншот экрана", automatic=True)
+        self.chat.begin(title.text, task=title)
+        self.submit(ScreenFrame(image))
+
+    def review_task(self, task):
+        if task.automatic or not self.screen_task.isEnabled():
+            return
+        self.abort()
         self.reviewing = True
         self.enable_actions()
-        previous = self.fragments
-        editor = TaskEditor(image, self, task=task, multi=self.multi.isChecked(), previous=previous)
-        self.fragments = None
-        if image is not None and image.isNull():
-            editor.status.setText("Не удалось прочитать область. Выделите заново или вставьте текст.")
+        editor = TaskEditor(None, self, task=task)
         result = editor.exec()
         self.reviewing = False
         editor.deleteLater()
         self.enable_actions()
         if self.closing:
             return
-        if result == TaskEditor.ADD:
-            self.fragments = editor.task
-            self.reviewing = True
-            self.enable_actions()
-            self.capture.start(self.monitor.currentData())
-        elif result == TaskEditor.RETAKE:
-            self.fragments = previous
+        if result == TaskEditor.RETAKE:
             QTimer.singleShot(0, self.by_screen)
         elif editor.task:
             self.solve_task(editor.task)
-        else:
-            self.note.setText("Задача отменена. Снимок удалён.")
 
     def solve_task(self, task):
         self.discard_speech()
@@ -493,14 +481,15 @@ class Assistant(Window):
         self.automatic_request = automatic
         self.busy = True
         self.started = time.monotonic() if since is None else since
-        self.solving = isinstance(content, ScreenTask)
+        self.solving = isinstance(content, (ScreenTask, ScreenFrame))
         base = self.profile if self.knowledge.isChecked() else Profile()
         profile = Profile() if self.solving else replace(base, spoken=tuple(self.dialogue.spoken))
         self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData(), profile=profile)
         self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
         if self.solving:
-            self.note.setText("Разбираю задачу. Автоответы продолжатся после решения.")
+            self.timing.setText("Анализирую…")
+            self.note.setText("Разбираю экран локально. Автоответы продолжатся после решения.")
         self.enable_actions()
 
     def received(self, ident, kind, value):
@@ -518,6 +507,7 @@ class Assistant(Window):
             self.chat.append(value)
         else:
             self.busy = False
+            from_screen = self.solving
             if self.solving:
                 self.solving = False
                 if kind == "done":
@@ -527,6 +517,9 @@ class Assistant(Window):
             self.timing.setText(duration if kind == "done" else "")
             if kind == "error":
                 self.note.setText(value)
+            elif from_screen:
+                self.note.clear()
+                self.note.hide()
             elif self.live and self.auto.isChecked():
                 self.note.setText(AUTO_NOTE)
             else:
@@ -546,7 +539,7 @@ class Assistant(Window):
         self.note.setText("Подсказка скопирована.")
 
     def abort(self):
-        if self.capture.layers:
+        if self.capture.pending:
             self.capture.cancel()
             return
         self.solving = False
@@ -580,7 +573,7 @@ class Assistant(Window):
 
     def closeEvent(self, event):
         self.closing = True
-        if self.capture.layers:
+        if self.capture.pending:
             self.capture.cancel()
         self.tail.stop()
         self.hotkeys.clear()

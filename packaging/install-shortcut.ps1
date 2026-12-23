@@ -19,7 +19,7 @@ try {
     $shortcut.Arguments = '"' + $package + '"'
     $shortcut.IconLocation = "$launcher,0"
     $shortcut.WorkingDirectory = $folder
-    $shortcut.Description = 'Реплика 0.5.1 — помощник для собеседований'
+    $shortcut.Description = 'Реплика 0.5.2 — помощник для собеседований'
     $shortcut.WindowStyle = 1
     $shortcut.Save()
 }

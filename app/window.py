@@ -208,6 +208,8 @@ class Window(QWidget):
             self.actions.takeAt(0).widget().hide()
         if current:
             for item in self.chat.pages[current-1]:
+                if not item.answer and item.task and item.task.automatic:
+                    continue
                 self.actions.addWidget(item.action)
                 item.action.show()
 
@@ -221,8 +223,20 @@ class Window(QWidget):
             act.setChecked(index == self.chat.index)
             act.triggered.connect(lambda _, i=index: self.chat.go(i))
         menu.setAttribute(Qt.WA_DeleteOnClose)
-        menu.popup(self.counter.mapToGlobal(self.counter.rect().bottomLeft()))
-        position_popup(self.counter, menu, menu.sizeHint().width(), menu.sizeHint().height())
+        # Reserve room below the footer when it sits against the taskbar.
+        size = menu.sizeHint()
+        anchor = self.counter.rect().bottomLeft()
+        bottom = self.counter.screen().availableGeometry().bottom()
+        gap = bottom - self.counter.mapToGlobal(anchor).y() - 7
+        extra = min(size.height(), 220, self.height() // 3) - gap
+        if extra > 0:
+            layout = self.body.layout()
+            margins = layout.contentsMargins()
+            layout.setContentsMargins(margins.left(), margins.top(), margins.right(), margins.bottom() + extra)
+            layout.activate()
+            menu.aboutToHide.connect(lambda: layout.setContentsMargins(margins))
+        menu.popup(self.counter.mapToGlobal(anchor))
+        position_popup(self.counter, menu, size.width(), size.height())
 
     def set_opacity(self, value):
         self.opacity = value
@@ -258,7 +272,6 @@ class Window(QWidget):
         self.shade.show()
         self.settings.show()
         self.settings.dismiss.setFocus(Qt.OtherFocusReason)
-        self.setWindowOpacity(1)
 
     def reset_size(self):
         self.auto_height = True

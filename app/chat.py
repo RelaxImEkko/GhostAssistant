@@ -54,9 +54,9 @@ class Message(QFrame):
         if not answer:
             self.body.setObjectName("questionText")
         self.body.setAccessibleName("Реплика" if answer else ("Задача с экрана" if task else "Собеседник"))
-        if task and answer:
+        if task and answer and not task.automatic:
             self.highlight = SolutionStyle(self.body.document())
-        elif task:
+        elif task and not task.automatic:
             self.body.setStyleSheet('QTextEdit#questionText {font: 15px "Consolas";}')
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -74,12 +74,12 @@ class Message(QFrame):
             self.copy_code.hide()
             self.copy_code.clicked.connect(lambda: self.selected.emit(code_block(self.source)))
             layout.addWidget(self.copy_code, 0, Qt.AlignLeft)
-        if not answer or task:
+        if not answer or (task and not task.automatic):
             self.replace(text)
 
     def replace(self, text):
         self.source = text
-        if not self.answer or self.task:
+        if not self.answer or (self.task and not self.task.automatic):
             self.body.setPlainText(text)
             return
         selected = self.body.textCursor()
@@ -171,7 +171,7 @@ class ChatHistory(QScrollArea):
     def set_size(self, size):
         self.setStyleSheet("QTextEdit#messageText,QTextEdit#questionText {font-size:%dpx;}" % size)
         for item in self.items:
-            if item.answer and not item.task:
+            if item.answer and (not item.task or item.task.automatic):
                 item.replace(item.source)
         if self.index >= 0:
             self._fit()
@@ -187,7 +187,7 @@ class ChatHistory(QScrollArea):
         item.hide()
         self.column.insertWidget(self.column.count() - 2, item)
         item.body.ensurePolished()
-        if answer and not task:
+        if answer and (not task or task.automatic):
             item.replace(text)
 
     def go(self, index):
@@ -237,7 +237,7 @@ class ChatHistory(QScrollArea):
             if visible:
                 self.items[-1].show()
             self.changed.emit(self.index + 1, len(self.pages))
-        elif self.items[-1].task:
+        elif self.items[-1].task and not self.items[-1].task.automatic:
             item = self.items[-1]
             item.source += piece
             cursor = QTextCursor(item.body.document())
@@ -254,6 +254,9 @@ class ChatHistory(QScrollArea):
             item = self.items[-1]
             if code_block(self.answer):
                 item.copy_code.show()
+                if item.task.automatic:
+                    item.fit(self.viewport().width() - 1)
+                    return
                 doc = item.body.document()
                 block = doc.begin()
                 while block.isValid():

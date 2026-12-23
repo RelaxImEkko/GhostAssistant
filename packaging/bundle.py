@@ -33,6 +33,12 @@ def asset_files(home):
                 yield path.relative_to(home).as_posix(), path
 
 
+def check_executable_size(size):
+    # A valid ZIP64 archive can still fail to start as a Windows executable.
+    if size >= 2**32:
+        raise ValueError("Executable exceeds the 4 GiB limit. Keep optional models outside the package.")
+
+
 def runtime_files(folder):
     for path in sorted(folder.rglob("*")):
         if not path.is_file():
@@ -83,6 +89,7 @@ def main():
                 for name, path in files:
                     mode = zipfile.ZIP_STORED if path.stat().st_size > 64*1024*1024 else zipfile.ZIP_DEFLATED
                     archive.write(path, kind + "/" + name, compress_type=mode)
+    check_executable_size(temporary.stat().st_size)
     with zipfile.ZipFile(temporary) as archive:
         assert len(archive.infolist()) == len(app) + len(assets)
     temporary.replace(output)

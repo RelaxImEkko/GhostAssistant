@@ -15,7 +15,8 @@ class BundleTests(unittest.TestCase):
             target = self.home / path
             target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes(b"fixture")
-        for extra in ("models/Qwen3VL.gguf", "bin/llama/unused.exe", "models/gigaam-v4/profile.json",
+        for extra in ("models/Qwen3VL-2B-Instruct-Q4_K_M.gguf", "models/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+                      "bin/llama/unused.exe", "models/gigaam-v4/profile.json",
                       "bin/llama/debug.log", "bin/whisper/Release/meeting.wav"):
             (self.home / extra).touch()
         chosen = {name for name, _ in files(self.home)}
@@ -27,6 +28,12 @@ class BundleTests(unittest.TestCase):
     def test_missing_models_fail_before_writing_a_release(self):
         with self.assertRaises(FileNotFoundError):
             list(self.bundle["asset_files"](self.home))
+
+    def test_oversize_windows_binary_is_not_published(self):
+        check = self.bundle["check_executable_size"]
+        check(3_346_000_000)
+        with self.assertRaises(ValueError):
+            check(4_898_896_994)
 
     def test_bundle_uses_only_offline_samples_from_runtime(self):
         files = self.bundle["runtime_files"]

@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Реплика")]
 [assembly: AssemblyProduct("Реплика")]
-[assembly: AssemblyVersion("0.5.1.0")]
+[assembly: AssemblyVersion("0.5.2.0")]
 
 internal class Launcher {
     static readonly string Root = Path.Combine(
@@ -42,7 +42,7 @@ internal class Launcher {
             window.ClientSize = new Size(440, 130);
             window.MaximizeBox = false;
             window.MinimizeBox = false;
-            window.BackColor = Color.FromArgb(16, 19, 27);
+            window.BackColor = Color.FromArgb(48, 48, 48);
             window.ForeColor = Color.FromArgb(228, 236, 248);
             window.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var heading = new Label { Text = "Подготовка приложения", AutoSize = true,
@@ -105,9 +105,23 @@ internal class Launcher {
             }
             if (window.Visible) {
                 foreach (string folder in new [] { runtime, resources })
-                    File.WriteAllText(Path.Combine(folder, ".ready"), "0.5");
+                    File.WriteAllText(Path.Combine(folder, ".ready"), "0.5.2");
             }
         }
+    }
+
+    // The full set of weights exceeds the Windows executable size limit.
+    // Reuse the optional offline vision model without copying it into the launcher.
+    static string VisionFolder(string package) {
+        string home = Environment.GetEnvironmentVariable("INTERVIEW_HOME") ?? @"D:\InterviewAssistant";
+        var locations = new [] {
+            Environment.GetEnvironmentVariable("REPLIKA_VISION_HOME"),
+            Path.Combine(Path.GetDirectoryName(Path.GetFullPath(package)), "models"),
+            Path.Combine(home, "models")
+        };
+        return locations.FirstOrDefault(folder => !String.IsNullOrEmpty(folder)
+            && File.Exists(Path.Combine(folder, "Qwen3VL-2B-Instruct-Q4_K_M.gguf"))
+            && File.Exists(Path.Combine(folder, "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf")));
     }
 
     [STAThread]
@@ -139,6 +153,8 @@ internal class Launcher {
                     start.UseShellExecute = false;
                     start.CreateNoWindow = true;
                     start.EnvironmentVariables["INTERVIEW_HOME"] = resources;
+                    string vision = VisionFolder(package);
+                    if (vision != null) start.EnvironmentVariables["REPLIKA_VISION_HOME"] = Path.GetFullPath(vision);
                     Process.Start(start);
                 } finally { gate.ReleaseMutex(); }
             }

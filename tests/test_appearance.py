@@ -1,10 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, Qt, QRect
 from PySide6.QtGui import QEnterEvent
 from PySide6.QtCore import QPointF
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton
 
 from app.window import Window
 
@@ -44,6 +45,31 @@ class Appearance(unittest.TestCase):
         self.app.sendEvent(w.menu_button, QEnterEvent(QPointF(2, 2), QPointF(2, 2), QPointF(2, 2)))
         w.menu_button.hover_layer.fade.setCurrentTime(70)
         self.assertTrue(0 < w.menu_button.hover_layer.fade.currentValue() < 1)
+
+    def test_history_has_space_below_footer_when_maximized(self):
+        w = Window()
+        self.addCleanup(w.close)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        w.auto_height = False
+        area = w.screen().availableGeometry()
+        w.setGeometry(area)
+        w.show()
+        for i in range(12):
+            w.chat.begin(f"Вопрос {i}")
+        self.app.processEvents()
+        before = w.counter.mapToGlobal(w.counter.rect().bottomLeft())
+        menu = QMenu(w)
+        menu.setAttribute(Qt.WA_DontShowOnScreen)
+        with patch("app.window.QMenu", return_value=menu), patch.object(w, "isMaximized", return_value=True):
+            w.show_history()
+            self.app.processEvents()
+            point = w.counter.mapToGlobal(w.counter.rect().bottomLeft())
+            self.assertGreater(menu.geometry().top(), point.y())
+            self.assertGreater(menu.height(), 90)
+            self.assertLessEqual(menu.geometry().bottom(), area.bottom())
+            menu.close()
+            self.app.processEvents()
+        self.assertEqual(w.counter.mapToGlobal(w.counter.rect().bottomLeft()), before)
 
     def test_popup_bounds(self):
         from app.motion import popup_geometry

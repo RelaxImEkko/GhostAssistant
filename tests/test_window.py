@@ -33,6 +33,7 @@ class WindowTests(unittest.TestCase):
         self.w.show()
         self.w.on_ready()
         self.w.audio.buffer.level.return_value = 0
+        self.w.audio.mic_buffer = RecentAudio()
         # Match the live timer's clock even when an event loop tick lands mid-test.
         self.start_time = time.monotonic() - 10
         self.addCleanup(self.w.close)
@@ -75,7 +76,6 @@ class WindowTests(unittest.TestCase):
 
     def test_microphone_utterance_cannot_start_or_interrupt_reply(self):
         w = self.w
-        w.audio.mic_buffer = RecentAudio()
         self.assertIsNone(w.microphones.currentData())
         w.listen.click()
         w.audio.start_mic.assert_not_called()
@@ -581,6 +581,26 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(w.live)
         self.listen_to(5, "Что такое Python?")
         self.assertIn("Python", w.worker.pending[1].text)
+
+    def test_full_frame_is_submitted_without_a_dialog(self):
+        from PySide6.QtGui import QImage
+        from app.vision import ScreenFrame
+        w = self.w
+        w.question.setPlainText("Несвязанный черновик")
+        with patch.object(w.capture, "start"):
+            w.by_screen()
+        image = QImage(500, 300, QImage.Format_RGB32)
+        image.fill(Qt.white)
+        w.captured(image)
+        self.assertIsInstance(w.worker.pending[1], ScreenFrame)
+        self.assertTrue(w.solving)
+        self.assertFalse(w.reviewing)
+        self.assertEqual(w.question.toPlainText(), "Несвязанный черновик")
+        self.assertNotIn("черновик", w.chat.question)
+        self.assertFalse(hasattr(w.chat.items[0].task, "image"))
+        w.received(w.ident, "piece", "Текст **ответа**")
+        w.received(w.ident, "done", "")
+        self.assertEqual(w.chat.items[-1].body.toPlainText(), "Текст ответа")
 
     def test_task_stays_in_chat_and_cannot_be_replaced_by_autoanswer(self):
         from app.tasks import ScreenTask
