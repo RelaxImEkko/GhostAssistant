@@ -83,6 +83,19 @@ PERSONAL = re.compile(
     r"вы (?:знаете|умеете|назвали|сказали|говорили|упоминали|ищете|работаете|используете)|"
     r"расскажите (?:о|про) (?:сво\w*|проект\w*|опыт\w*)|из (?:вашей )?практики|"
     r"сво\w* (?:опыт|проект|работ|задач|достижен|команд|навык)\w*|вы только что назвали)\b")
+CASE = re.compile(r"\b(?:кейс\w*|пример(?:а|ы|ом|ов)?|случа(?:й|я|и|ев|ем|лось|лись)|ситуаци\w*|"
+                  r"истори\w*|сталкивал\w*|бывало|такое бывало|было ли такое|решали проблем\w*)\b")
+CASE_PERSONAL = re.compile(r"\b(?:тебя|тобой|тво\w*|личн\w*|опыт\w*|практик\w*|ваш\w*|бывало|"
+                           r"сталкивал\w*|случалось|приходилось|в работе|в жизни)\b")
+PROJECT_STORY = re.compile(
+    r"\b(?:(?:сложн|интересн|трудн|успешн|неудачн|важн|крупн)\w* (?:ваш\w* |сво\w* )?проект\w*|"
+    r"проект\w* (?:из (?:своего |вашего )?опыта|был\w* (?:сам\w* )?сложн\w*)|"
+    r"(?:сложн|трудн)\w* задач\w* (?:на проекте|из практики))\b")
+ADVERSE = re.compile(r"хуже|ухудш|падени|снизил(?:ся|ась|ось)|упал|падал|замедл|проблем|ошиб|неудач|"
+                     r"пострадал|терял|сломал|деград|стало медленнее|потерял|перестал")
+CASE_FILLER = set("сдела напис этого кейс кейсы кейса опыт опыта опыте твоем лично приме кажет тебя "
+                  "ответ случа похож практ можеш может приве такой ситуа истор какой было".split())
+
 INTRO = re.compile(r"о себе|самопрезентац|свой опыт|вашем опыте|своем опыте|опишите.*опыт")
 TECH = re.compile(r"\b(?:что такое|чем отлич\w*|как работают|как работает|зачем нужен|что произойдет|"
                   r"как бы вы|что бы вы|что будет|как можно|представьте|допустим|предположим|если бы)\b")
@@ -258,16 +271,73 @@ class Evidence:
             previous = (technologies(question) or previous) if reply else frozenset()
         return replies
 
+    def project_story(self, questions):
+        """A project, its stack and its challenges form one answer. Never invent metrics."""
+        query = normalized(questions[0])
+        if not PROJECT_STORY.search(query) or TECH.search(query):
+            return None
+        if any(t.quantity and re.search(t.question, normalized(q)) for q in questions for t in TOPICS):
+            return None
+        if any(not re.search(r"проект|технологи|стек|инструмент|трудност|проблем|сложност|столкнул|"
+                             r"реш[аи]л|решен|справи|справля|преодол|устран|итог|добил|получил|"
+                             r"задач|результат|роль|работал|отвечал", normalized(q))
+               or TECH.search(normalized(q)) for q in questions[1:]):
+            return None
+        subject = "ваш проект " + " ".join(sorted(technologies(query)))
+        spoken = list(matches(self.spoken, subject, None, recent=True))
+        # A labelled project is one block. Do not mix the next project's actions or results into it.
+        markers = [i for i, line in enumerate(self.resume)
+                   if re.match(r"^(?:(?:пет|учебный|мой)[ -])?проект\s*[—–:-]", line, re.I)]
+        if markers:
+            blocks = [self.resume[i:j] for i,j in zip(markers, markers[1:] + [len(self.resume)])]
+            keys = technologies(query)
+            blocks = [b for b in blocks if keys <= tokens(" ".join(b))]
+            if blocks:
+                focus = terms(query) | (terms(spoken[0]) if spoken else set())
+                block = max(blocks, key=lambda b: len(focus & terms(" ".join(b))))
+                parts = [block[0]]
+                # Only use explicitly supplied facts for each stage of the story.
+                for pattern in (r"^(задач|цель|требовал|нужно было|проблем|сложност|трудност)",
+                                r"^(?:я |мы )?(?:реализ|разраб|настро|создал|решил|внедрил|оптимиз|добавил|исправил)",
+                                r"^(?:результат|в итоге|итог|это позволило|удалось|после этого|в результате)"):
+                    fact = next((f for f in block[1:] if re.match(pattern,normalized(f))), None)
+                    if fact:
+                        parts.append(fact)
+                action = next((f for f in spoken if is_action(normalized(f))), None)
+                if action and not any(equivalent(action, p) for p in parts):
+                    parts.insert(-1 if len(parts)>1 and re.match(r"^(результат|в итоге|итог)",normalized(parts[-1]))
+                                 else len(parts), action)
+                return Reply(tuple(parts))
+        resume = list(matches(self.resume, subject, None))
+        if not (spoken or resume):
+            return Reply(needs_example=True)
+        return describe(subject, resume, spoken)
+
     def select(self, question, previous=frozenset()):
         """Return supported facts, a clarification or None for a general question."""
         query = normalized(question)
         if TECH.search(query) and not re.search("ваш|вы работали|лично вы", query):
             return None
         topic = next((t for t in TOPICS if re.search(t.question, query)), None)
-        if not (topic or PERSONAL.search(query) or INTRO.search(query)):
+        personal = PERSONAL.search(query) or INTRO.search(query)
+        case = bool(CASE.search(query) and (personal or CASE_PERSONAL.search(query)))
+        if not (topic or personal or case):
             return None
         spoken = list(matches(self.spoken, query, topic, recent=True, previous=previous))
         resume = list(matches(self.resume, query, topic, previous=previous))
+        if case and not topic:
+            # An introductory question may match any role. A specific incident
+            # needs a relevant action, not merely a title or a list of skills.
+            subject = terms(query) - CASE_FILLER
+            failure = ADVERSE.search(query)
+
+            def relevant(line):
+                if failure and not ADVERSE.search(normalized(line)):
+                    return False
+                return len(line.split()) >= 4 and (not subject or bool(terms(line) & subject))
+
+            spoken = [line for line in spoken if relevant(line)]
+            resume = [line for line in resume if relevant(line)]
         if not topic and re.search(r"вы (?:назвали|сказали|говорили|упоминали)", query):
             spoken = list(self.spoken[:2])
             resume = []
@@ -275,7 +345,8 @@ class Evidence:
             clarify = topic.missing if topic else "Уточните, какой реальный пример или факт можно привести."
             if topic and topic.quantity == "duration" and re.search(r"перв\w+ верси", query):
                 clarify = "Сколько времени заняла разработка первой версии?"
-            return Reply(clarification="Нет подтверждённых данных. " + clarify)
+            return Reply(clarification="Нет подтверждённых данных. " + clarify,
+                         needs_example=case and not (topic and topic.quantity))
 
         if topic:
             if spoken and resume:

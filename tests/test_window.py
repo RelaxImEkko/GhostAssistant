@@ -237,7 +237,8 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(w.counter.text(), "5/6")
         w.chat.go(0)
         self.assertFalse(w.previous.isEnabled())
-        self.assertTrue(w.chat.items[0].isVisible())
+        self.assertTrue(w.chat.items[0].isHidden())
+        self.assertTrue(w.chat.items[0].action.isVisible())
         w.chat.items[0].action.click()
         self.assertEqual(w.question.toPlainText(), "Вопрос номер 0")
         with patch("app.main.QApplication") as app:
@@ -248,7 +249,7 @@ class WindowTests(unittest.TestCase):
         for _ in range(6):
             self.app.processEvents()
         self.assertEqual(scroll.value(), 0)
-        self.assertTrue(all(not item.body.verticalScrollBar().maximum() for item in w.chat.items[-2:]))
+        self.assertFalse(w.chat.items[-1].body.verticalScrollBar().maximum())
         w.stop.click()
         self.assertFalse(w.chat.items)
 
@@ -598,6 +599,7 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(w.question.toPlainText(), "Несвязанный черновик")
         self.assertNotIn("черновик", w.chat.question)
         self.assertFalse(hasattr(w.chat.items[0].task, "image"))
+        self.assertTrue(w.chat.items[0].isHidden())
         w.received(w.ident, "piece", "Текст **ответа**")
         w.received(w.ident, "done", "")
         self.assertEqual(w.chat.items[-1].body.toPlainText(), "Текст ответа")

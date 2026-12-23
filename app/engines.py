@@ -9,7 +9,7 @@ import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
-from .startup import paths
+from .startup import INSTRUCT_FILE, paths
 
 RUNTIME = paths()
 HOME = RUNTIME.home
@@ -20,6 +20,36 @@ LOCAL = RUNTIME.local
 AUDIO = RUNTIME.audio
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SESSION_KEY = secrets.token_urlsafe(32)
+DEFAULT_MODEL = "instruct-2507"
+TEXT_MODELS = {
+    DEFAULT_MODEL: ("Qwen3 4B Instruct-2507", INSTRUCT_FILE),
+    "qwen3": ("Qwen3 4B", "Qwen3-4B-Q4_K_M.gguf"),
+    "qwen3.5": ("Qwen3.5 4B", "Qwen3.5-4B-Q4_K_M.gguf"),
+}
+
+
+def model_folders():
+    yield MODELS
+    for key in ("REPLIKA_PACKAGE_MODELS", "REPLIKA_MODEL_DIR"):
+        if os.environ.get(key):
+            yield Path(os.environ[key])
+
+
+def available_models():
+    """Only offer known, locally installed GGUF files. Prefer the bundled copy."""
+    found = {}
+    for base in model_folders():
+        for folder in (base, base / "comparison"):
+            for key, (_, filename) in TEXT_MODELS.items():
+                if key in found:
+                    continue
+                path = folder / filename
+                try:
+                    if path.is_file() and path.stat().st_size:
+                        found[key] = path
+                except OSError:
+                    continue
+    return found
 
 
 @contextmanager
@@ -86,9 +116,14 @@ def nvidia_device():
     return device
 
 
-def answer_engine(shutdown=None):
+def answer_engine(shutdown=None, model_id=DEFAULT_MODEL):
+    if model_id not in TEXT_MODELS:
+        raise ValueError(model_id)
+    model = available_models().get(model_id)
+    if model is None:
+        raise FileNotFoundError(TEXT_MODELS[model_id][1])
     device = nvidia_device()
-    return serving(LLAMA, MODELS / "Qwen3-4B-Q4_K_M.gguf",
+    return serving(LLAMA, model,
                    ["--device", device, "-ngl", "99", "-c", "2048", "-np", "1",
                     "-b", "256", "-ub", "128", "--no-ui", "--offline",
                     "--cache-ram", "0", "--reasoning", "off", "--api-key", SESSION_KEY],

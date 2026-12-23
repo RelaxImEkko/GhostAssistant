@@ -1,27 +1,31 @@
-from PySide6.QtCore import Qt, Signal, QTimer, QSize
+from PySide6.QtCore import QEvent, Qt, Signal, QTimer, QSize
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from .chat import ChatHistory
 from .controls import Preferences, QuickPanel, action, label, row
+from .hotkeys import DEFAULTS, LOCAL_KEYS, chord, display
 from .motion import install_motion, position_popup
 from .theme import STYLE, paint_surface
-from .ui import Dots, INK, icon
+from .ui import ActionMenu as QMenu, Dots, INK, icon, text_menu
 
 
 class QuestionEdit(QPlainTextEdit):
-    submitted = Signal()
-    step = Signal(int)
+    command = Signal(str)
+
+    def contextMenuEvent(self, event):
+        text_menu(self, event)
 
     def keyPressEvent(self, event):
-        if (event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Left, Qt.Key_Right)
-                and self.document().isEmpty()):
-            self.step.emit(-1 if event.key() == Qt.Key_Left else 1)
-            return
-        if event.modifiers() == Qt.ControlModifier and event.key() in (Qt.Key_Return, Qt.Key_Enter):
-            self.submitted.emit()
-            return
+        text = chord(event)
+        if text in self.shortcuts:
+            name = self.shortcuts[text]
+            editing = (not self.document().isEmpty() and name in ("previous", "next")
+                       and text in ("Ctrl+Left", "Ctrl+Right"))
+            if not editing:
+                self.command.emit(name)
+                return
         super().keyPressEvent(event)
 
 
@@ -83,18 +87,44 @@ class Window(QWidget):
         self.quick = QuickPanel(self)
         self.settings = Preferences(self)
         self.menu_button.clicked.connect(self.toggle_menu)
-        self.menu_button.setShortcut(QKeySequence("Ctrl+,"))
         self.chat.changed.connect(self.page_changed)
         self.page_changed(0, 0)
-        for chord, handler in (("Ctrl+Left", self.previous.click), ("Ctrl+Right", self.next_page.click),
-                               ("Ctrl+Up", lambda: self.scroll(-1)), ("Ctrl+Down", lambda: self.scroll(1)),
-                               ("Ctrl+Shift+Return", self.screen_task.click),
-                               ("Ctrl+Shift+Enter", self.screen_task.click),
-                               ("Ctrl+Shift+S", self.listen.click), ("Ctrl+Return", self.submit_line),
-                               ("Ctrl+Enter", self.submit_line)):
-            QShortcut(QKeySequence(chord), self.body, activated=handler)
-        self.question.submitted.connect(self.submit_line)
-        self.question.step.connect(lambda delta: self.chat.go(self.chat.index + delta))
+        self.commands = {
+            "previous": self.previous.click, "next": self.next_page.click,
+            "up": lambda: self.scroll(-1), "down": lambda: self.scroll(1),
+            "screen": self.screen_task.click, "pause": self.listen.click,
+            "submit": self.submit_line, "menu": self.toggle_menu,
+            "cancel": lambda: self.dismiss() or self.cancel.click(),
+        }
+        self.shortcuts = {}
+        for name in LOCAL_KEYS:
+            shortcut = QShortcut(self)
+            shortcut.activated.connect(lambda key=name: self.run_command(key))
+            self.shortcuts[name] = shortcut
+        self.close_panel = QShortcut(QKeySequence("Esc"), self, activated=self.dismiss)
+        self.question.command.connect(self.run_command)
+        self.set_shortcuts(DEFAULTS)
+        self.place()
+
+    def run_command(self, name):
+        if self.shade.isHidden() or name in ("menu", "cancel"):
+            self.commands[name]()
+
+    def set_shortcuts(self, values):
+        self.bindings = values.copy()
+        self.question.shortcuts = {values[key]: key for key in LOCAL_KEYS}
+        for name, binding in values.items():
+            self.settings.bindings[name].set_binding(binding)
+            if name in self.shortcuts:
+                keys = [QKeySequence(binding)]
+                if binding.endswith("Enter"):
+                    keys.append(QKeySequence(binding.replace("Enter", "Return")))
+                self.shortcuts[name].setKeys(keys)
+        self.close_panel.setEnabled(values["cancel"] != "Esc")
+        send = display(values["submit"])
+        self.question.setPlaceholderText(f"Введите запрос вручную...   ·   {send}")
+        self.settings.ask_help.setText(f"Включите звук и нажмите «Спросить» после вопроса или введите текст и нажмите {send}. Enter добавляет строку.")
+        self.menu_button.setToolTip("Быстрые настройки   " + display(values["menu"]))
         self.place()
 
     def toolbar(self, layout):
@@ -110,6 +140,8 @@ class Window(QWidget):
             b.setAccessibleName(tip)
         self.menu_button = action("menu", "", "Меню и настройки", size=42)
         self.menu_button.setIconSize(QSize(19, 19))
+        self.menu_button.setFocusPolicy(Qt.NoFocus)
+        self.menu_button.installEventFilter(self)
         self.head = QHBoxLayout()
         self.head.setContentsMargins(4, 3, 4, 5)
         self.head.setSpacing(0)
@@ -131,8 +163,7 @@ class Window(QWidget):
         self.question = QuestionEdit()
         self.question.setObjectName("entry")
         self.question.document().setDocumentMargin(0)
-        self.question.setAccessibleName("Введите вопрос")
-        self.question.setPlaceholderText("Введите вопрос   ·   Ctrl+Enter")
+        self.question.setAccessibleName("Введите запрос вручную...")
         self.question.setFixedHeight(38)
         self.question.setTabChangesFocus(True)
         self.question.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -152,38 +183,42 @@ class Window(QWidget):
         self.timing = label("")
         self.mode.setObjectName("caption")
         self.timing.setObjectName("caption")
-        self.previous = QPushButton("Ctrl    ←")
+        self.previous = QPushButton(icon("previous"), "")
         self.counter = QPushButton()
-        self.next_page = QPushButton("Ctrl    →")
+        self.next_page = QPushButton(icon("next"), "")
         for b, tip in ((self.previous, "Предыдущая подсказка"), (self.counter, "История вопросов"),
                        (self.next_page, "Следующая подсказка")):
             b.setObjectName("counter" if b == self.counter else "nav")
-            b.setFixedSize(76, 33)
+            b.setFixedSize(68 if b == self.counter else 32, 32)
+            b.setIconSize(QSize(18, 18))
             b.setAccessibleName(tip)
             b.setToolTip(tip)
         self.previous.clicked.connect(lambda: self.chat.go(self.chat.index-1))
         self.next_page.clicked.connect(lambda: self.chat.go(self.chat.index+1))
         self.counter.clicked.connect(self.show_history)
-        bar.addWidget(self.previous)
+        left = QHBoxLayout()
+        right = QHBoxLayout()
         self.actions = QHBoxLayout()
-        self.actions.setSpacing(1)
-        bar.addLayout(self.actions)
-        bar.addStretch()
-        left = QWidget()
-        right = QWidget()
-        self.labels = (left, right)
-        for box, widget in ((left, self.mode), (right, self.timing)):
-            inside = QHBoxLayout(box)
-            inside.setContentsMargins(0, 0, 0, 0)
-            inside.addWidget(widget)
-        bar.addWidget(left)
-        bar.addSpacing(10)
+        self.actions.setSpacing(4)
+        left.addLayout(self.actions)
+        self.show_question = action("chat", "", "Показать текст вопроса", "messageAction", 26)
+        self.show_question.setCheckable(True)
+        self.show_question.setFixedSize(28, 26)
+        self.show_question.toggled.connect(self.toggle_question)
+        left.addWidget(self.show_question)
+        left.addStretch()
+        left.addWidget(self.mode)
+        right.addWidget(self.timing)
+        right.addStretch()
+        bar.addLayout(left, 1)
+        bar.addSpacing(9)
+        bar.addWidget(self.previous)
+        bar.addSpacing(4)
         bar.addWidget(self.counter)
-        bar.addSpacing(10)
-        bar.addWidget(right)
-        bar.addStretch()
-        bar.addSpacing(53)
+        bar.addSpacing(4)
         bar.addWidget(self.next_page)
+        bar.addSpacing(9)
+        bar.addLayout(right, 1)
         self.bottom = bottom
         layout.addWidget(bottom)
 
@@ -197,6 +232,12 @@ class Window(QWidget):
         else:
             self.ask.click()
 
+    def toggle_question(self, visible):
+        self.chat.show_source(visible)
+        caption = "Скрыть текст вопроса" if visible else "Показать текст вопроса"
+        self.show_question.setAccessibleName(caption)
+        self.show_question.setToolTip(caption)
+
     def page_changed(self, current, total):
         if self.auto_height and self.shade.isHidden() and not self.isMaximized():
             self.adjust_height(bool(total))
@@ -204,6 +245,9 @@ class Window(QWidget):
         self.counter.setEnabled(bool(total))
         self.previous.setEnabled(current > 1)
         self.next_page.setEnabled(current < total)
+        source = self.chat.pages[current-1][0] if current else None
+        self.show_question.setVisible(bool(source and not source.task))
+        self.show_question.setChecked(bool(source and not source.isHidden()))
         while self.actions.count():
             self.actions.takeAt(0).widget().hide()
         if current:
@@ -222,7 +266,6 @@ class Window(QWidget):
             act.setCheckable(True)
             act.setChecked(index == self.chat.index)
             act.triggered.connect(lambda _, i=index: self.chat.go(i))
-        menu.setAttribute(Qt.WA_DeleteOnClose)
         # Reserve room below the footer when it sits against the taskbar.
         size = menu.sizeHint()
         anchor = self.counter.rect().bottomLeft()
@@ -241,33 +284,42 @@ class Window(QWidget):
     def set_opacity(self, value):
         self.opacity = value
         self.setWindowOpacity(value / 100)
+        if hasattr(self, "quick"):
+            self.quick.setWindowOpacity(value / 100)
+
+    def eventFilter(self, obj, event):
+        if obj is self.menu_button and event.type() == QEvent.Leave:
+            self.menu_button.custom_hover = False
+        return super().eventFilter(obj, event)
+
+    def clear_menu_button(self):
+        self.menu_button.clearFocus()
+        self.menu_button.custom_hover = self.menu_button.underMouse()
+        layer = getattr(self.menu_button, "hover_layer", None)
+        if layer:
+            layer.clear()
 
     def dismiss(self):
-        if self.shade.isHidden():
+        if self.shade.isHidden() and self.quick.isHidden():
             return False
         self.quick.hide()
         self.settings.hide()
         self.shade.hide()
-        self.setWindowOpacity(self.opacity / 100)
         self.body.setEnabled(True)
         if self.auto_height and not self.isMaximized():
             self.adjust_height(bool(self.chat.pages))
-        self.menu_button.setFocus(Qt.OtherFocusReason)
+        self.clear_menu_button()
         return True
 
     def toggle_menu(self):
-        if not self.shade.isHidden():
-            self.dismiss()
-            return
-        if self.auto_height and not self.isMaximized():
-            self.adjust_height(True)
-        self.shade.setStyleSheet("background:transparent;")
-        self.shade.show()
-        self.quick.show()
-        self.quick.open_settings.setFocus(Qt.OtherFocusReason)
+        if not self.dismiss():
+            self.quick.open_at(self)
 
     def show_settings(self):
         self.quick.hide()
+        if self.auto_height and not self.isMaximized():
+            self.adjust_height(True)
+        self.body.setEnabled(False)
         self.shade.setStyleSheet("background:rgba(6,9,18,125);")
         self.shade.show()
         self.settings.show()
@@ -295,19 +347,21 @@ class Window(QWidget):
         small = self.width() < 780
         tiny = self.width() < 625
         self.meter.setVisible(not tiny)
-        self.ask.setText("Спросить" if small else "Спросить   Ctrl  ↵")
-        self.screen_task.setText("Скриншот" if small else "Скриншот   Ctrl  ⇧  ↵")
-        self.ask.setFixedWidth(113 if small else 162)
-        self.screen_task.setFixedWidth(117 if small else 194)
+        for button, title, command, compact_width, normal_width in (
+                (self.ask, "Спросить", "submit", 113, 162),
+                (self.screen_task, "Скриншот", "screen", 117, 194)):
+            shortcut = display(self.bindings[command]).replace("Shift", "⇧").replace("Enter", "↵").replace("+", "  ")
+            caption = title + "   " + shortcut
+            width = max(normal_width, button.fontMetrics().horizontalAdvance(caption)+30)
+            button.setText(title if small or width > 220 else caption)
+            button.setFixedWidth(compact_width if small else min(220, width))
         pad = 7 if tiny else 50
         self.end_space.setContentsMargins(pad, 0, pad, 0)
         self.bottom.setFixedHeight(47 if self.height() < 540 else 60)
-        for box in self.labels:
-            box.setFixedWidth(0 if tiny else 114)
+        self.mode.setMaximumWidth(0 if tiny else 114)
+        self.timing.setMaximumWidth(0 if tiny else 114)
         self.mode.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.shade.setGeometry(self.rect())
-        height = min(557, self.height()-68)
-        self.quick.setGeometry(self.width()-373, 56, 360, height)
         self.settings.setGeometry(self.rect().adjusted(9, 8, -9, -8))
         self.settings.compact(self.width() < 675)
 
@@ -318,6 +372,17 @@ class Window(QWidget):
 
     def paintEvent(self, event):
         paint_surface(self)
+
+    def contextMenuEvent(self, event):
+        if self.shade.isHidden() and event.pos().y() < self.question.mapTo(self, self.question.rect().topLeft()).y():
+            menu = QMenu(self)
+            menu.setObjectName("windowActions")
+            menu.addAction(icon("minus"), "Свернуть", self.showMinimized)
+            menu.addAction(icon("close"), "Закрыть", self.close)
+            menu.popup(event.globalPos())
+            event.accept()
+        else:
+            super().contextMenuEvent(event)
 
     def mouseDoubleClickEvent(self, event):
         if event.position().y() < 62:

@@ -1,4 +1,4 @@
-"""In-memory conversation view. Only interview questions and assistant replies appear here."""
+"""One visible answer per page. The source stays in memory for editing and navigation."""
 from math import ceil
 
 from PySide6.QtCore import Qt, Signal, QTimer
@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QFrame, QLabel, QScrollArea, QSizePolicy,
 
 from .formatting import render
 from .tasks import code_block
-from .ui import button
+from .ui import button, text_menu
 
 
 class SolutionStyle(QSyntaxHighlighter):
@@ -39,6 +39,9 @@ class MessageText(QTextEdit):
         self.setObjectName("messageText")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
+    def contextMenuEvent(self, event):
+        text_menu(self, event)
+
     def wheelEvent(self, event):
         event.ignore()  # Scroll the whole chat, including when pointing at text.
 
@@ -68,7 +71,7 @@ class Message(QFrame):
         self.action.hide()
         self.action.setFixedSize(26, 24)
         self.action.clicked.connect(lambda: self.selected.emit(self.body.toPlainText()))
-        if task and answer:
+        if answer:
             self.copy_code = button("code", "Код", "Скопировать только код")
             self.copy_code.setFixedSize(78, 28)
             self.copy_code.hide()
@@ -94,10 +97,11 @@ class Message(QFrame):
 
     def fit(self, width):
         doc = self.body.document()
-        doc.setTextWidth(max(50, width))
-        height = ceil(doc.size().height()) + 2
+        margins = self.body.contentsMargins()
+        doc.setTextWidth(max(50, width - margins.left() - margins.right()))
+        height = ceil(doc.size().height()) + 2 + margins.top() + margins.bottom()
         self.body.setFixedHeight(height)
-        extra = 34 if self.task and self.answer and not self.copy_code.isHidden() else 0
+        extra = 34 if self.answer and not self.copy_code.isHidden() else 0
         self.setFixedHeight(height + extra)
 
 
@@ -165,8 +169,17 @@ class ChatHistory(QScrollArea):
 
     def _fit(self):
         for item in self.pages[self.index]:
-            item.fit(self.viewport().width() - 1)
+            if not item.isHidden():
+                item.fit(self.viewport().width() - 1)
         self.column.activate()
+
+    def show_source(self, visible):
+        if self.index < 0:
+            return
+        question = self.pages[self.index][0]
+        question.setVisible(visible)
+        self._fit()
+        self.verticalScrollBar().setValue(0)
 
     def set_size(self, size):
         self.setStyleSheet("QTextEdit#messageText,QTextEdit#questionText {font-size:%dpx;}" % size)
@@ -199,7 +212,7 @@ class ChatHistory(QScrollArea):
         self.empty.hide()
         self.index = index
         for item in self.pages[index]:
-            item.show()
+            item.setVisible(item.answer)
         self.streaming(self.blink.isActive())
         self._fit()
         self.verticalScrollBar().setValue(0)
@@ -212,6 +225,13 @@ class ChatHistory(QScrollArea):
     @property
     def answer(self):
         return self.items[-1].source if self.items and self.items[-1].answer else ""
+
+    @property
+    def selected_answer(self):
+        if self.index < 0:
+            return ""
+        last = self.pages[self.index][-1]
+        return last.source if last.answer else ""
 
     def begin(self, text, *, extend=False, task=None):
         self.streaming(False)
@@ -249,23 +269,34 @@ class ChatHistory(QScrollArea):
             self.items[-1].fit(self.viewport().width() - 1)
             self.column.activate()
 
+    def revise(self, text):
+        if self.items and self.items[-1].answer:
+            self.items[-1].replace(text)
+            if self.index == len(self.pages)-1:
+                self.items[-1].fit(self.viewport().width() - 1)
+                self.column.activate()
+
     def finish_task(self):
-        if self.items and self.items[-1].answer and self.items[-1].task:
-            item = self.items[-1]
-            if code_block(self.answer):
-                item.copy_code.show()
-                if item.task.automatic:
-                    item.fit(self.viewport().width() - 1)
-                    return
-                doc = item.body.document()
-                block = doc.begin()
-                while block.isValid():
-                    if block.text().strip().startswith("```"):
-                        block.setVisible(False)
-                        block.setLineCount(0)
-                    block = block.next()
-                doc.markContentsDirty(0, doc.characterCount())
-                item.fit(self.viewport().width() - 1)
+        if not code_block(self.answer):
+            return
+        item = self.items[-1]
+        item.copy_code.show()
+        if item.task and not item.task.automatic:
+            doc = item.body.document()
+            block = doc.begin()
+            while block.isValid():
+                if block.text().strip().startswith("```"):
+                    block.setVisible(False)
+                    block.setLineCount(0)
+                block = block.next()
+            doc.markContentsDirty(0, doc.characterCount())
+        item.fit(self.viewport().width() - 1)
+
+    def retry(self):
+        if self.items and self.items[-1].answer:
+            self.pages[-1].pop()
+            self._remove_last()
+            self.changed.emit(self.index + 1, len(self.pages))
 
     def _remove_last(self):
         item = self.items.pop()

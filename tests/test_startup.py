@@ -58,7 +58,7 @@ class StartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             missing = missing_components(root)
-            self.assertIn("models/Qwen3-4B-Q4_K_M.gguf", missing)
+            self.assertIn("models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", missing)
             self.assertIn("models/ggml-small.bin", missing)
             self.assertIn("bin/llama/llama-server.exe", missing)
             for name in missing:

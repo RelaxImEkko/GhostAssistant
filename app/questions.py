@@ -6,15 +6,19 @@ from dataclasses import dataclass
 SERIES_GAP = 3.0
 SPOKEN_LIMIT = 120
 FOLLOW_UP_GAP = 8.0
-FOLLOW_UP = re.compile(r"^(?:а|и|тогда|почему|зачем|например|в ч[её]м (?:его|е[её]|их|минус|плюс)|"
+FOLLOW_UP = re.compile(r"^(?:а|и|тогда|почему|зачем|например|точнее|вернее|уточню|другими словами|в ч[её]м (?:его|е[её]|их|минус|плюс)|"
                        r"как (?:это|его|е[её]|их)|что (?:если|тогда)|можно (?:пример|подробнее))\b", re.I)
-NEW_TOPIC = re.compile(r"^(?:(?:теперь|давайте) )?(?:(?:новый|другой|следующий) вопрос|"
-                       r"другая тема|сменим тему|перейд[её]м к|переходим к)\b", re.I)
+NEW_TOPIC = re.compile(
+    r"^(?:(?:хорошо|ладно|отлично|а|теперь|давайте|тогда) )*"
+    r"(?:(?:новый|другой|следующий) вопрос|(?:новая|другая|следующая|практическая) задача|"
+    r"другая тема|сменим тему|перейд[её]м к|переходим к|поговорим о (?:тебе|вас))|"
+    r"^(?:и )?еще (?:одна задача|один вопрос)\b|"
+    r"^(?:(?:хорошо|ладно|отлично|а) )*теперь (?:есть|дана|даны) таблиц", re.I)
 LINKED_QUESTION = re.compile(
     r",?\s+(?=(?:и|а)\s+(?:(?:в|на|для|с|от|к|из)\s+)?"
     r"(?:как|како\w*|каки\w*|какая|какую|почему|зачем|когда|где|сколько|что|ч[её]м|чего|кто|если)\b)", re.I)
 
-FILLER = re.compile(r"^(?:(?:и|а|ну|так|вот|хорошо|ладно|тогда|теперь|пожалуйста|давайте|"
+FILLER = re.compile(r"^(?:(?:и|а|ну|так|вот|хорошо|ладно|тогда|теперь|пожалуйста|давайте|точнее|вернее|уточню|другими словами|"
                     r"скажите пожалуйста|подскажите пожалуйста) )+")
 REQUEST = re.compile(
     r"^(?:расскаж|покаж|подскаж|скаж|объясн|опиш|перечисл|сравн|назов|напиш|реш|"
@@ -34,6 +38,99 @@ QUESTION = re.compile(
 
 def normalized(text):
     return " ".join(re.findall(r"[\w+#]+", text.lower().replace("ё", "е")))
+
+
+_PROGRAM = re.compile(
+    r"\b(?:код(?:а|ом|е)?|функци\w*|метод\w*|класс\w*|скрипт\w*|программ[ауы]|регулярн\w* выражени\w*|"
+    r"бинарн\w* поиск\w*|двоичн\w* поиск\w*|алгоритм\w*|реализаци\w*|sql|запрос\w* к таблиц\w*|python|питон\w*|java(?:script)?|typescript|"
+    r"c\+\+|c#|golang|go|rust|kotlin|php|code|function|query|script|algorithm)(?![\w+#])")
+_DATA = re.compile(
+    r"\b(?:массив\w*|спис(?:ок|к\w*)|строк\w*|подстрок\w*|словар\w*|матриц\w*|дерев\w*|граф\w*|"
+    r"палиндром\w*|дубликат\w*|индекс(?:ы|а|ов)?|элемент\w*|сортировк\w*|array|string|list|tree)\b")
+_IMPLEMENT = re.compile(
+    r"\b(?:(?:напиш|допиш|перепиш|исправ|почин|созда|состав|реализу|оптимизиру|реш)"
+    r"(?:и|ите|й|йте|ь|ьте)|реализовать|реализуем|напишем|write|implement|fix|solve|debug|"
+    r"(?:(?:как|нужно|надо|требуется|можете|можешь|попробуйте)(?: (?:бы вы|можно))? (?:(?:в|на) (?:языке )?[\w+#]+ )?)"
+    r"(?:написать|решить|исправить|реализовать|создать|составить)|нуж(?:на|ен) (?:функция|реализация|код|программа|скрипт|sql запрос))\b")
+_COMPUTE = re.compile(
+    r"\b(?:верни(?:те)?|найди(?:те)?|выведи(?:те)?|удали(?:те)?|убери(?:те)?|отсортируй(?:те)?|"
+    r"разверни(?:те)?|посчитай(?:те)?|объедини(?:те)?|"
+    r"(?:как|нужно|надо|требуется)(?: можно)? (?:(?:в|на) (?:языке )?[\w+#]+ )?"
+    r"(?:найти|вернуть|убрать|удалить|развернуть|"
+    r"отсортировать|объединить|проверить|вывести|посчитать|получить))\b")
+
+
+def task_conditions(context):
+    """Keep the interviewer's task constraints separate from candidate answers."""
+    return "\n".join(line for line in context.splitlines()
+                     if not line.startswith(("Кандидат — ", "Вопрос — ")))
+
+
+_CODE_AGAIN = re.compile(
+    r"^(?:(?:а|и|ну|тогда|пожалуйста|так) )*(?:(?:где(?: же)?|покажи(?:те)?|"
+    r"дай(?:те)?|пришли(?:те)?|выведи(?:те)?|напиши(?:те)?|можно|нужен|хочу) )?"
+    r"(?:(?:сам|готовый|только|полный|само|саму|мне|уже|весь) )*(?:sql запрос|код|запрос|решение|функцию|sql)"
+    r"(?: то| целиком| полностью| пожалуйста)?$")
+_REVISION = re.compile(
+    r"^(?:(?:а|и|тогда|теперь) )*(?:(?:можно|сделай(?:те)?|давай(?:те)?|перепиши(?:те)?|"
+    r"реши(?:те)?|реализуй(?:те)?) (?:без|с|за|на|через|используя|только|по другому|быстрее)\b|"
+    r"(?:(?:перепиши|измени|переделай)(?:те)?|как изменится) "
+    r"(?:(?:тот же|этот|предыдущий) )?(?:sql )?(?:запрос|код|решение)\b|"
+    r"(?:если (?:взять|выбрать) )?(?:за (?:последние )?|последние )"
+    r"\d+ (?:день|дня|дней|недел\w+|месяц\w*|год\w*|лет|час\w*)$|"
+    r"добавь(?:те)? (?:тесты|обработку|проверку)|без (?:циклов|рекурсии|подзапроса))")
+
+
+def code_followup(text):
+    phrase = normalized(text)
+    return bool(_CODE_AGAIN.match(phrase) or _REVISION.match(phrase))
+
+
+def sql_assignment(text):
+    phrase = normalized(text)
+    return bool(re.search(r"\b(?:sql|таблиц\w*|выборк\w*|баз\w* данн\w*)\b", phrase)
+                and re.search(r"\b(?:запрос\w*|выведи(?:те)?|выбери(?:те)?|получи(?:те)?)\b", phrase)
+                and (_IMPLEMENT.search(phrase) or re.search(
+                    r"\b(?:запрос (?:который|чтобы|для (?:получения|выборки|подсчета))|"
+                    r"выведи(?:те)?|выбери(?:те)?|получи(?:те)?)\b", phrase)))
+
+
+def exercise(text):
+    """Some programming tasks specify the return value without asking to write code."""
+    data = r"(?:arrays?|strings?|lists?|trees?|nodes?|integers?|matri(?:x|ces)|graphs?|nums|singly linked|числ\w*|массив\w*|строк\w*|спис\w*|матриц\w*|дерев\w*|узл\w*|граф\w*)"
+    return bool(re.search(r"\b(?:given|дан[аоы]?|вам да[её]тся|на вход пода[её]тся)\b.{0,220}\b" + data +
+                          r"\b.{0,1600}\b(?:return|find|compute|determine|implement|reverse|merge|sort|"
+                          r"верни(?:те)?|найди(?:те)?|вычислите|определите|выведите|реализуйте)\b", normalized(text)))
+
+
+def coding_task(text, context=""):
+    """Require an action as well as a programming subject, even for spoken tasks."""
+    phrase = normalized(text)
+    if re.search(r"\b(?:из вашего опыта|у вас на проекте|приходилось ли|писали ли|как вы решали)\b", phrase):
+        return False
+    if re.search(r"\b(?:без кода|только объяснение|напиш\w* (?:объяснение|инструкцию|письмо|статью|резюме|описание))\b", phrase):
+        return False
+    if re.fullmatch(r"как написать (?:sql запрос|запрос на sql)", phrase):
+        return False
+    subject = normalized(context) + " " + phrase if context else phrase
+    if re.match(r"^(?:что делает|как работает|почему|объясни(?:те)? (?:что|как))\b", phrase) and not _IMPLEMENT.search(phrase):
+        return False
+    if re.search(r"\b(?:дай(?:те)?|покажи(?:те)?|приведи(?:те)?) (?:пример )?(?:реализаци\w*|код|sql запрос)\b", phrase):
+        return True
+    if " " in phrase and _CODE_AGAIN.match(phrase) and re.search(r"\b(?:код|sql|запрос)\b", phrase):
+        return True
+    if (re.search(r"\b(?:исправ\w*|почин\w*|перепиш\w*|допиш\w*|fix|debug)\b", phrase)
+            and re.search(r"\x60\x60\x60|\b(?:def|class|function)\s+\w+", text)):
+        return True
+    if sql_assignment(subject) or exercise(subject):
+        return True
+    if _IMPLEMENT.search(phrase) and _PROGRAM.search(subject):
+        return True
+    if not (_DATA.search(subject) or re.search(r"\b(?:python|питоне|sql)\b", subject)):
+        return False
+    return bool(_COMPUTE.search(phrase) or re.search(
+        r"^(?:given\b.*\b)?(?:return|find|remove|reverse)\b|"
+        r"\b(?:реши(?:те)? задачу|реализуй(?:те)?)\b", phrase))
 
 
 def expects_answer(text):
@@ -65,7 +162,7 @@ def expects_answer(text):
             return True
         if normalized(sentence).startswith("а если "):
             return True
-    return False
+    return coding_task(text)
 
 
 def question_parts(text):
@@ -143,13 +240,24 @@ class Dialogue:
 
     def background(self, include_questions):
         lines = []
+        remaining = 850
         # Retain short answers even when the next prompt lacks a follow-up word.
         use_history = include_questions or any(speaker == "Кандидат" for _, speaker, _ in self.turns)
+        included_question = False
         for _, speaker, words in reversed(self.turns):
-            if speaker == "Вопрос" and not use_history:
+            if speaker == "Вопрос":
+                if not use_history or included_question:
+                    break
+                included_question = True
+            prefix = f"{speaker} — "
+            if remaining <= len(prefix):
                 break
-            lines.append(f"{speaker} — {words}")
-        return "\n".join(reversed(lines))[-850:]
+            # Truncate the utterance, never its speaker label.
+            words = " ".join(words.splitlines())
+            line = prefix + words[-(remaining - len(prefix)):]
+            remaining -= len(line) + 1
+            lines.append(line)
+        return "\n".join(reversed(lines))
 
     def hear(self, stamp, text, *, started=None, microphone=False):
         self.expire(stamp)
@@ -166,7 +274,9 @@ class Dialogue:
             return None
         if NEW_TOPIC.match(key):
             self.clear()
-        if not expects_answer(text):
+        revision = (self.series is not None and code_followup(text)
+                    and coding_task(self.series.text, task_conditions(self.series.context)))
+        if not revision and not expects_answer(text) and not coding_task(text, task_conditions(self.background(False))):
             self.series = None
             if len(key.split()) >= 3:
                 self.turns.append((stamp, "Собеседник", text[-400:]))
@@ -179,7 +289,7 @@ class Dialogue:
         parts = question_parts(text)
         gap = (stamp if started is None else started) - self.last[1] if self.last else float("inf")
         limit = FOLLOW_UP_GAP if follow_up else SERIES_GAP
-        if self.series and gap <= limit and len(self.series.text) + len(text) < 1600:
+        if self.series and (revision or gap <= limit) and len(self.series.text) + len(text) < 1800:
             group = QuestionGroup(self.series.parts + parts, self.series.context)
         else:
             group = QuestionGroup(parts, self.background(follow_up))

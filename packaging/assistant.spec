@@ -10,7 +10,7 @@ datas += copy_metadata("onnx-asr")
 a = Analysis([str(root / "packaging/entry.py")],
              pathex=[str(root)],
              binaries=collect_dynamic_libs("winrt"), datas=datas,
-             hiddenimports=collect_submodules("winrt") + ["onnx_asr.models.gigaam"],
+             hiddenimports=collect_submodules("winrt") + collect_submodules("sqlglot.dialects") + ["onnx_asr.models.gigaam"],
              excludes=["tkinter", "pytest", "matplotlib", "IPython", "pandas", "torch", "scipy"],
              hookspath=[str(root / "packaging/hooks")], runtime_hooks=[], noarchive=False)
 pyz = PYZ(a.pure)

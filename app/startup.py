@@ -4,11 +4,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+INSTRUCT_FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
 REQUIRED = (
     "bin/llama/llama-server.exe", "bin/llama/llama-server-impl.dll",
     "bin/llama/ggml-vulkan.dll", "bin/whisper/Release/whisper-server.exe",
     "bin/whisper/Release/whisper.dll", "models/ggml-small.bin",
-    "models/Qwen3-4B-Q4_K_M.gguf",
+    "models/" + INSTRUCT_FILE,
 )
 
 

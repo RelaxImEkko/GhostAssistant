@@ -9,6 +9,7 @@ from .questions import normalized
 class Reply:
     facts: tuple[str, ...] = ()
     clarification: str = ""
+    needs_example: bool = False
 
 
 # Only restore an omitted subject for verbs that describe a personal action.

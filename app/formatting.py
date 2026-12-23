@@ -2,6 +2,8 @@
 import re
 from html import escape
 
+from .tasks import plain_code
+
 HEADINGS = {"подробный ответ": 20, "основной ответ": 18, "ключевые моменты": 18,
             "пример": 18, "важно": 18, "ограничения": 18}
 
@@ -15,7 +17,7 @@ def inline(text):
 
 def render(text, font_size=14):
     blocks = []
-    code = False
+    code = plain_code(text)
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("```"):

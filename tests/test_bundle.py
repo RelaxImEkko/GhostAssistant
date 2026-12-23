@@ -20,7 +20,8 @@ class BundleTests(unittest.TestCase):
                       "bin/llama/debug.log", "bin/whisper/Release/meeting.wav"):
             (self.home / extra).touch()
         chosen = {name for name, _ in files(self.home)}
-        self.assertIn("models/Qwen3-4B-Q4_K_M.gguf", chosen)
+        self.assertIn("models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", chosen)
+        self.assertNotIn("models/Qwen3-4B-Q4_K_M.gguf", chosen)
         self.assertIn("models/ggml-small.bin", chosen)
         self.assertIn("bin/llama/ggml-vulkan.dll", chosen)
         self.assertEqual(chosen, set(self.bundle["ASSETS"]))

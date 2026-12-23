@@ -1,11 +1,12 @@
 from collections import deque
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
+from PySide6.QtWidgets import QComboBox, QListView, QMenu, QPushButton, QStyledItemDelegate, QStyle, QWidget
 
-from .motion import position_popup
+from .motion import position_popup, tween
+from .theme import CHOICES
 
 MINT = "#99abd8"
 INK = "#182035"
@@ -39,6 +40,8 @@ PATHS = {
     "send": "M12 20V4m-7 7 7-7 7 7",
     "resume": "M5 2h10l4 4v16H5zM14 3v5h5M9 12h6M9 16h6",
     "close": "M6 6l12 12M18 6 6 18",
+    "previous": "M15 5l-7 7 7 7",
+    "next": "M9 5l7 7-7 7",
     "chevron": "M6 9l6 6 6-6",
 }
 
@@ -69,19 +72,116 @@ def button(symbol, label, tip, primary=False):
     return b
 
 
+class ActionMenu(QMenu):
+    """Paint the tint once per frame on the menu's own background."""
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_DontShowOnScreen, owner.window().testAttribute(Qt.WA_DontShowOnScreen))
+        self.setWindowFlag(Qt.NoDropShadowWindowHint)
+        self.fade = tween(self, ms=135)
+        self.fade.setEndValue(1.)
+        self.hovered.connect(self.highlight)
+
+    def highlight(self, action):
+        self.fade.stop()
+        self.fade.start()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        action = self.activeAction()
+        if action and action.isEnabled() and not action.isSeparator():
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(192, 204, 244, round(39*self.fade.currentValue())))
+            p.drawRoundedRect(self.actionGeometry(action).adjusted(0, 1, 0, -1), 8, 8)
+            p.end()
+
+
+def text_menu(widget, event):
+    menu = ActionMenu(widget)
+    selected = widget.textCursor().hasSelection()
+    if not widget.isReadOnly():
+        menu.addAction("Отменить\tCtrl+Z", widget.undo).setEnabled(widget.document().isUndoAvailable())
+        menu.addAction("Повторить\tCtrl+Y", widget.redo).setEnabled(widget.document().isRedoAvailable())
+        menu.addSeparator()
+        menu.addAction("Вырезать\tCtrl+X", widget.cut).setEnabled(selected)
+    menu.addAction("Копировать\tCtrl+C", widget.copy).setEnabled(selected)
+    if not widget.isReadOnly():
+        menu.addAction("Вставить\tCtrl+V", widget.paste).setEnabled(widget.canPaste())
+        menu.addAction("Удалить\tDel", lambda: widget.textCursor().removeSelectedText()).setEnabled(selected)
+    menu.addSeparator()
+    menu.addAction("Выделить всё\tCtrl+A", widget.selectAll).setEnabled(not widget.document().isEmpty())
+    menu.popup(event.globalPos())
+    event.accept()
+
+
+class ChoiceDelegate(QStyledItemDelegate):
+    def __init__(self, combo):
+        super().__init__(combo)
+        self.combo = combo
+        self.check = icon("check", "#b8caff")
+
+    def sizeHint(self, option, index):
+        return QSize(option.fontMetrics.horizontalAdvance(index.data()) + 64, 34)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = option.rect.adjusted(2, 1, -2, -1)
+        selected = self.combo.currentIndex() == index.row()
+        if selected or (option.state & QStyle.State_Selected and not option.state & QStyle.State_MouseOver):
+            painter.setBrush(QColor("#474a55" if selected else "#404044"))
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(rect, 9, 9)
+        text = rect.adjusted(11, 0, -30, 0)
+        mark = index.data(Qt.DecorationRole)
+        if isinstance(mark, QIcon):
+            mark.paint(painter, text.left(), text.center().y()-8, 16, 16)
+            text.adjust(24, 0, 0, 0)
+        painter.setFont(option.font)
+        painter.setPen(QColor("#eff2ff" if selected else "#d7daec"))
+        caption = option.fontMetrics.elidedText(index.data(), Qt.ElideRight, text.width())
+        painter.drawText(text, Qt.AlignLeft | Qt.AlignVCenter, caption)
+        if selected:
+            self.check.paint(painter, rect.right()-24, rect.center().y()-8, 17, 17)
+        painter.restore()
+
+
 class DeviceList(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        view = QListView()
+        view.setMouseTracking(True)
+        view.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        view.setUniformItemSizes(True)
+        self.setView(view)
+        self.setItemDelegate(ChoiceDelegate(self))
+        view.setAutoFillBackground(False)
+        view.viewport().setAutoFillBackground(False)
+        popup = view.window()
+        popup.setObjectName("choices")
+        popup.setStyleSheet(CHOICES)
+        popup.setWindowFlag(Qt.NoDropShadowWindowHint)
+        popup.setAttribute(Qt.WA_TranslucentBackground)
+        popup.setAutoFillBackground(False)
+
     def showPopup(self):
         if not self.count():
             return
         view = self.view()
-        view.setMouseTracking(True)
-        view.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        view.window().setMaximumHeight(16777215)
-        super().showPopup()
         popup = view.window()
-        if popup is not self.window() and popup.isVisible():
-            height = max(34, view.sizeHintForRow(0)) * min(8, self.count()) + 14
-            position_popup(self, popup, max(self.width(), view.sizeHintForColumn(0)+46), height)
+        popup.setMaximumHeight(16777215)
+        popup.setAttribute(Qt.WA_DontShowOnScreen, self.window().testAttribute(Qt.WA_DontShowOnScreen))
+        super().showPopup()
+        if popup.isVisible():
+            height = 34 * min(8, self.count()) + 12
+            longest = max(view.fontMetrics().horizontalAdvance(self.itemText(i)) for i in range(self.count()))
+            width = max(self.width()+55, min(440, longest+80))
+            position_popup(self, popup, width, height)
             view.scrollTo(view.currentIndex())
 
     def paintEvent(self, event):

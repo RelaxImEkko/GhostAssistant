@@ -1,11 +1,19 @@
 from PySide6.QtCore import Qt, QThread
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QPlainTextEdit,
-                               QPushButton, QTabWidget, QVBoxLayout)
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QFileDialog, QPlainTextEdit,
+                               QPushButton, QStackedWidget, QVBoxLayout)
 
 from .imports import MAX_CHARS, ImportProblem, read_document
 from .profile import PROFILE_PATH, Profile, save_profile
 from .questions import SPOKEN_LIMIT
-from .window import label, row
+from .controls import Switch, action, label, row, rule
+from .motion import install_motion
+from .theme import STYLE, paint_surface
+from .ui import text_menu
+
+
+class ProfileText(QPlainTextEdit):
+    def contextMenuEvent(self, event):
+        text_menu(self, event)
 
 
 class DocumentReader(QThread):
@@ -23,29 +31,44 @@ class DocumentReader(QThread):
 
 class ProfileDialog(QDialog):
     def __init__(self, profile, spoken, parent=None, *, path=PROFILE_PATH):
-        super().__init__(parent)
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        install_motion()
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setObjectName("profile")
         self.path = path
         self.profile = profile
         self.original_words = tuple(spoken)
         self.reader = None
         self.setWindowTitle("Реплика  •  Резюме и контекст")
-        self.resize(690, 610)
+        self.resize(690, min(610, self.screen().availableGeometry().height() - 12))
         self.setMinimumSize(540, 480)
-        self.setStyleSheet("""
-            QTabWidget::pane { border: none; }
-            QTabBar::tab { background: #373737; padding: 9px 16px; color: #c0c6de; }
-            QTabBar::tab:selected { background: #525252; color: #f0f3ff; border-bottom: 2px solid #aebfe8; }
-            QCheckBox { color: #e2e8f4; }
-            QPlainTextEdit { font-size: 15px; }
-        """)
+        self.setStyleSheet(STYLE)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
-        layout.setSpacing(12)
-        row(layout, label("Резюме и контекст", "brand"), None, label("Только на этом компьютере", "status"))
+        layout.setContentsMargins(21, 12, 21, 18)
+        layout.setSpacing(11)
+        self.dismiss = action("close", "", "Закрыть профиль")
+        self.dismiss.setAutoDefault(False)
+        self.dismiss.clicked.connect(self.reject)
+        row(layout, label("Резюме и контекст", "brand"), None, label("Только на этом компьютере", "status"),
+            self.dismiss)
+        rule(layout)
         self.hint = label("")
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
-        self.tabs = QTabWidget()
+        self.tabs = QStackedWidget()
+        self.sections = QButtonGroup(self)
+        buttons = []
+        for i, title in enumerate(("Резюме", "Вакансия", "Мои ответы")):
+            tab = QPushButton(title)
+            tab.setObjectName("sectionTab")
+            tab.setFixedHeight(36)
+            tab.setCheckable(True)
+            tab.setChecked(i == 0)
+            tab.setAutoDefault(False)
+            self.sections.addButton(tab, i)
+            buttons.append(tab)
+        self.sections.idClicked.connect(self.tabs.setCurrentIndex)
+        row(layout, *buttons, None)
         self.resume = self.editor("Резюме", profile.resume, "Загрузите файл или вставьте текст резюме…")
         self.vacancy = self.editor("Вакансия", profile.vacancy, "Необязательно. Вставьте описание вакансии…")
         self.words = self.editor("Мои ответы", "\n".join(self.original_words), "Здесь появятся ваши фразы с микрофона.")
@@ -57,11 +80,11 @@ class ProfileDialog(QDialog):
         self.message = label("")
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
-        self.remember = QCheckBox("Сохранять резюме и вакансию между запусками")
-        self.remember.setChecked(path.exists())
+        self.remember = Switch("Сохранять резюме и вакансию между запусками", path.exists())
         self.privacy = label("")
         self.privacy.setWordWrap(True)
-        layout.addWidget(self.remember)
+        rule(layout)
+        row(layout, label(self.remember.text(), "section"), None, self.remember)
         layout.addWidget(self.privacy)
         cancel = QPushButton("Отмена")
         self.apply = QPushButton("Применить")
@@ -79,13 +102,36 @@ class ProfileDialog(QDialog):
         self.refresh()
         self.update_privacy()
 
+    def paintEvent(self, event):
+        paint_surface(self)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            x, y = event.position().x(), event.position().y()
+            edges = Qt.Edge(0)
+            if x < 6:
+                edges |= Qt.LeftEdge
+            elif x >= self.width()-6:
+                edges |= Qt.RightEdge
+            if y < 6:
+                edges |= Qt.TopEdge
+            elif y >= self.height()-6:
+                edges |= Qt.BottomEdge
+            if edges:
+                self.windowHandle().startSystemResize(edges)
+                return
+            if y < 60:
+                self.windowHandle().startSystemMove()
+                return
+        super().mousePressEvent(event)
+
     def editor(self, title, text, tip):
-        field = QPlainTextEdit()
+        field = ProfileText()
         field.setAccessibleName(title)
         field.setPlaceholderText(tip)
         field.setPlainText(text)
         field.textChanged.connect(self.refresh)
-        self.tabs.addTab(field, title)
+        self.tabs.addWidget(field)
         return field
 
     def refresh(self):

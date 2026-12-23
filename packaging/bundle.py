@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 ASSETS = (
-    "models/Qwen3-4B-Q4_K_M.gguf", "models/ggml-small.bin",
+    "models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "models/ggml-small.bin",
     *("models/gigaam-v4/" + f for f in (
         "config.json", "LICENSE.txt", "v4_rnnt_encoder.int8.onnx", "v4_rnnt_e2e_vocab.txt",
         "v4_rnnt_e2e_decoder.int8.onnx", "v4_rnnt_e2e_joint.int8.onnx")),

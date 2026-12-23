@@ -4,9 +4,22 @@ from PySide6.QtGui import QColor, QPainter
 
 SURFACE = "#303030"
 
+CHOICES = """
+QFrame#choices {background:@surface; border:1px solid #5b5b5b; border-radius:14px; padding:5px;}
+""".replace("@surface", SURFACE)
+
 STYLE = """
 QWidget { color:#c6c8e3; font: 14px "Segoe UI"; background:transparent; }
 QDialog, QMessageBox {background:@surface;}
+QDialog#profile {background:transparent;}
+QPushButton#shortcut {background:transparent; border:1px solid transparent; border-radius:9px;}
+QPushButton#shortcut:focus {border:1px solid #656979;}
+QPushButton#shortcut:checked {background:#414755; border:1px solid #94a8d7;}
+QPushButton#shortcut QLabel {font-size:14px; color:#e7e8f4; font-weight:550;}
+QPushButton#shortcut QLabel#keyValue {font-size:13px; color:#c1ceef; font-weight:550;}
+QPushButton#sectionTab {background:transparent;border:none;border-radius:9px;padding:0 16px;color:#c6c8e3;}
+QPushButton#sectionTab:checked {background:#525252;color:#f5f6ff;font-weight:600;}
+QPushButton#sectionTab:focus {border:1px solid #929ab5;}
 QLabel#brand { font-size: 19px; font-weight: 700; color:#f1f3ff; }
 QLabel#headline { color:#dddff6; font-size:18px; font-weight:650; }
 QLabel#sub { font-size: 14px; color:#aeb3cc; }
@@ -34,6 +47,7 @@ QPushButton#flat, QPushButton#messageAction, QPushButton#nav, QPushButton#tab {
     background:transparent; border:none; border-radius:8px; padding:0 3px; color:#b9bbda;}
 QPushButton#nav {font-size:13px;font-weight:500;}
 QPushButton#nav:disabled {color:#777b93;}
+QPushButton#messageAction:checked {background:rgba(160,180,236,48);}
 QPushButton#counter {border:1px solid rgba(190,200,250,26);background:rgba(206,214,255,6);
     border-radius:16px;color:#b5b9d3;font-weight:500;}
 QPushButton#tab, QPushButton#settingsLink, QPushButton#quit {
@@ -43,13 +57,15 @@ QPushButton#tab:checked {background:#525252; color:white;}
 
 QPushButton:focus, QComboBox:focus {border:1px solid #aebfe8;}
 QPushButton#flat:focus,QPushButton#nav:focus,QPushButton#pill:focus {background:rgba(200,214,255,21);}
+QComboBox {font-size:13px;}
 QComboBox::drop-down {width:27px;border:0;}
-QComboBox QAbstractItemView, QMenu {background:@surface;color:#eef0ff;selection-background-color:rgba(184,197,225,18);
-    padding:6px;border:1px solid #565656;}
-QMenu::item { padding:7px 14px;border-radius:6px;}
-QMenu::item:selected {background:rgba(184,197,225,25);}
-QMenu::item:selected:hover, QComboBox QAbstractItemView::item:hover {background:transparent;}
-QMenu {menu-scrollable: 1;}
+QMenu {background:@surface;color:#eef0ff;border:1px solid #5b5b5b;border-radius:14px;}
+QComboBox QAbstractItemView {background:transparent; color:#eef0ff; font-size:13px; border:none;outline:0;}
+QMenu {menu-scrollable: 1; padding:6px; font-size:13px;}
+QMenu::item {padding:8px 14px; border-radius:9px;}
+QMenu::item:selected {background:transparent;color:#f1f3ff;}
+QMenu::item:disabled {color:#878897;}
+QMenu::separator {height:1px; background:#494949; margin:4px 8px;}
 QPlainTextEdit {border:1px solid #48516b; background:#252525; border-radius:9px;
     padding:7px 10px; font-size:15px;selection-background-color:#495a87;}
 QPlainTextEdit:focus { border-color:#98aada; }
@@ -58,8 +74,8 @@ QPlainTextEdit#entry {background:rgba(17,19,30,10); border:0; border-bottom:1px 
 QPlainTextEdit#entry:focus {border-bottom:1px solid #7e85a6;background:rgba(27,30,44,55);}
 QTextEdit#messageText,QTextEdit#questionText {color:#bfc2df;padding:0;border:none;
     selection-background-color:#485b8b;font-size:14px;}
-QTextEdit#questionText {font-weight:700;color:#c8cbe8;}
-QFrame#quick {background:@surface; border:1px solid #565656;border-radius:21px;}
+QTextEdit#questionText {font-weight:600;color:#c8cbe8;background:#38383c;
+    border-left:2px solid #99abd8;border-radius:4px;padding:6px 9px;margin-bottom:8px;}
 QFrame#settings {background:@surface;border:1px solid #565656;border-radius:15px;}
 QFrame#sidebar {border-right:1px solid #565656;}
 QSlider::groove:horizontal {height:5px;background:#596680;border-radius:2px;}

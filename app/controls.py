@@ -5,9 +5,12 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QFrame, QHBoxLayou
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
                                QVBoxLayout, QWidget)
 
+from .hotkeys import GLOBAL_KEYS, LOCAL_KEYS, ShortcutRow
 from .motion import animate, tween
+from .theme import SURFACE
 from .ui import DeviceList, Meter, button, icon
-from .engines import LOCAL
+from .engines import DEFAULT_MODEL, LOCAL, TEXT_MODELS, available_models
+from .speech import HYBRID
 
 
 def label(text, kind="sub"):
@@ -55,16 +58,27 @@ def selector(name):
 
 
 class Switch(QAbstractButton):
+    custom_hover = True
+
     def __init__(self, title, checked=False):
         super().__init__()
         self.setCheckable(True)
         self.setChecked(checked)
         self.setText(title)
         self.setAccessibleName(title)
+        self.glow = tween(self)
         self.slide = tween(self, float(checked), 190)
         self.toggled.connect(lambda enabled: animate(self.slide, enabled))
         self.setFixedSize(44, 26)
         self.setFocusPolicy(Qt.StrongFocus)
+
+    def enterEvent(self, event):
+        animate(self.glow, 1)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        animate(self.glow, 0)
+        super().leaveEvent(event)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -72,7 +86,8 @@ class Switch(QAbstractButton):
         p.setPen(QColor("#cddafa") if self.hasFocus() else Qt.NoPen)
         p.setOpacity(1 if self.isEnabled() else .4)
         progress = self.slide.currentValue()
-        p.setBrush(QColor.fromRgbF(.32+.25*progress, .33+.34*progress, .36+.5*progress))
+        tint = .09 * self.glow.currentValue()
+        p.setBrush(QColor.fromRgbF(.32+.25*progress+tint, .33+.34*progress+tint, .36+.5*progress+tint))
         p.drawRoundedRect(1, 1, 42, 24, 12, 12)
         p.setBrush(QColor("#fafcff"))
         p.drawEllipse(4 + round(18*progress), 4, 18, 18)
@@ -110,11 +125,15 @@ def scroller():
 class QuickPanel(QFrame):
     def __init__(self, owner):
         super().__init__(owner)
+        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_NoMouseReplay)
         self.setObjectName("quick")
-        self.setFixedWidth(360)
+        self.setFixedWidth(370)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(15, 15, 15, 15)
         scroll, body = scroller()
+        self.scroll = scroll
         layout.addWidget(scroll)
         body.setContentsMargins(1, 1, 5, 1)
         body.setSpacing(12)
@@ -142,7 +161,7 @@ class QuickPanel(QFrame):
         rule(body)
         owner.auto = Switch("Автоответы", True)
         owner.knowledge = Switch("База знаний", True)
-        owner.knowledge.setToolTip("Использовать загруженное резюме и вакансию")
+        owner.knowledge.setToolTip("Учитывать резюме и вакансию. Справочник ИТ-терминов доступен всегда.")
         for control in (owner.auto, owner.knowledge):
             setting(body, control.text(), control)
         rule(body)
@@ -152,6 +171,45 @@ class QuickPanel(QFrame):
         body.addWidget(self.quit)
         body.addStretch()
         self.hide()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor("#5b5b5b"))
+        p.setBrush(QColor(SURFACE))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 20, 20)
+        p.end()
+
+    def open_at(self, owner):
+        self.setAttribute(Qt.WA_DontShowOnScreen, owner.testAttribute(Qt.WA_DontShowOnScreen))
+        area = owner.screen().availableGeometry().adjusted(6, 6, -6, -6)
+        corner = owner.mapToGlobal(owner.rect().topRight())
+        needed = self.scroll.widget().layout().minimumSize().height() + 38
+        self.setFixedHeight(min(area.height(), max(530, needed)))
+        x = max(area.left(), min(area.right() - self.width(), corner.x() - self.width() - 12))
+        y = max(area.top(), min(area.bottom() - self.height(), corner.y() + 56))
+        self.move(x, y)
+        self.setWindowOpacity(owner.windowOpacity())
+        self.scroll.verticalScrollBar().setValue(0)
+        self.show()
+        self.open_settings.setFocus(Qt.OtherFocusReason)
+
+    def mousePressEvent(self, event):
+        if not self.rect().contains(event.position().toPoint()):
+            self.setAttribute(Qt.WA_NoMouseReplay)
+            self.parentWidget().dismiss()
+        else:
+            super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.parentWidget().dismiss()
+        else:
+            super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.parentWidget().clear_menu_button()
 
     def slider(self, body, title, key, low, high, default, suffix, apply):
         value = label("")
@@ -228,7 +286,7 @@ class Preferences(QFrame):
             self.pages.addWidget(scroll)
         self.group.idClicked.connect(self.pages.setCurrentIndex)
         nav.addStretch()
-        self.version = label("   Реплика   0.5.2")
+        self.version = label("   Реплика   0.6.2")
         nav.addWidget(self.version)
         self.hide()
 
@@ -244,16 +302,36 @@ class Preferences(QFrame):
         w.prompt_style.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         w.prompt_style.addItems(("IT-собеседование", "Краткий ответ"))
         w.prompt_style.setFixedWidth(183)
-        setting(body, "Базовый промпт", w.prompt_style, "Для технических ответов")
-        body.addWidget(label("ЯЗЫК", "caption"))
-        setting(body, "Язык ответов", label("Русский", "section"), "Локальные модели")
-        body.addWidget(label("ЗВУК И ЭКРАН", "caption"))
+        setting(body, "Базовый промпт", w.prompt_style, "Вопросы и задачи с кодом")
+        body.addWidget(label("МОДЕЛИ", "caption"))
+        w.generator = selector("Модель ответов")
+        w.generator.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        w.generator.setFixedWidth(226)
+        installed = available_models()
+        for key, (title, _) in TEXT_MODELS.items():
+            if key == DEFAULT_MODEL or key in installed:
+                w.generator.addItem(title, key)
+        saved = w.quick.prefs.value("generator", DEFAULT_MODEL)
+        w.generator.setCurrentIndex(max(0, w.generator.findData(saved)))
+        self.model_hint = label("")
+        self.model_hint.setWordWrap(True)
+        setting(body, "Модель ответов", w.generator)
+        body.addWidget(self.model_hint)
         w.recognizer = selector("Распознавание речи")
         w.recognizer.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         w.recognizer.addItem("Русская речь  ·  GigaAM", True)
         w.recognizer.addItem("ИТ-термины  ·  Whisper", False)
-        w.recognizer.setFixedWidth(218)
-        setting(body, "Распознавание", w.recognizer)
+        w.recognizer.addItem("Гибрид  ·  GigaAM + Whisper", HYBRID)
+        modes = ("giga", "whisper", HYBRID)
+        saved = w.quick.prefs.value("speech", HYBRID)
+        w.recognizer.setCurrentIndex(modes.index(saved) if saved in modes else 2)
+        w.recognizer.currentIndexChanged.connect(
+            lambda index: w.quick.prefs.setValue("speech", modes[index]))
+        w.recognizer.setFixedWidth(226)
+        setting(body, "Распознавание", w.recognizer, "В гибридном режиме Whisper уточняет ИТ-термины")
+        body.addWidget(label("ЯЗЫК", "caption"))
+        setting(body, "Язык ответов", label("Русский", "section"), "Локальные модели")
+        body.addWidget(label("ЗВУК И ЭКРАН", "caption"))
         w.mic_status = label("Выкл.", "status")
         w.mic_meter = Meter()
         w.mic_meter.setFixedWidth(70)
@@ -293,30 +371,36 @@ class Preferences(QFrame):
 
     def keys(self, body):
         w = self.owner
-        body.addWidget(label("ГОРЯЧИЕ КЛАВИШИ", "caption"))
-        for title, combo in (("Отправить запрос", "Ctrl + Enter"), ("Скриншот", "Ctrl + Shift + Enter"),
-                             ("Предыдущая подсказка", "Ctrl + ←"), ("Следующая подсказка", "Ctrl + →"),
-                             ("Прокрутка вверх", "Ctrl + ↑"), ("Прокрутка вниз", "Ctrl + ↓"),
-                             ("Слушать / пауза", "Ctrl + Shift + S"), ("Отменить запрос", "Esc")):
-            setting(body, title, label(combo))
+        body.setSpacing(6)
+        self.bindings = {}
+        self.key_hint = label("Нажмите на строку и введите сочетание. Esc отменяет ввод.")
+        self.key_hint.setWordWrap(True)
+        body.addWidget(self.key_hint)
+        for group, group_keys in (("В ОКНЕ ПРИЛОЖЕНИЯ", LOCAL_KEYS), ("ИЗ ДРУГИХ ПРИЛОЖЕНИЙ", GLOBAL_KEYS)):
+            body.addSpacing(10)
+            body.addWidget(label(group, "caption"))
+            for key, spec in group_keys.items():
+                entry = ShortcutRow(key, spec[0])
+                self.bindings[key] = entry
+                body.addWidget(entry)
+        body.addSpacing(10)
         rule(body)
-        body.addWidget(label("ИЗ ДРУГИХ ПРИЛОЖЕНИЙ", "caption"))
-        self.bindings = []
-        for name in ("Спросить", "Слушать / пауза", "Отменить", "Скриншот"):
-            shortcut = label("")
-            self.bindings.append(shortcut)
-            setting(body, name, shortcut)
-        w.keys = button("keys", "Изменить сочетания", "Горячие клавиши")
+        body.addSpacing(8)
+        w.keys = button("refresh", " Сбросить по умолчанию", "Вернуть стандартные сочетания")
         body.addWidget(w.keys)
 
     def help(self, body):
         body.addWidget(label("ИНСТРУКЦИЯ", "caption"))
         for title, tip in (("Начало разговора", "Выберите наушники в меню и нажмите ▶. Микрофон включается отдельно и даёт контекст для следующих ответов."),
                            ("Спросить", "Включите звук и нажмите «Спросить» после вопроса или введите текст и нажмите Ctrl+Enter. Enter добавляет строку."),
+                           ("Задачи с кодом", "В режиме «IT-собеседование» задайте условие голосом или текстом. Укажите язык и ограничения. Кнопка «Код» копирует решение с отступами."),
+                           ("Поручения", "Напишите «Исправь код» и вставьте исходник или попросите перевести текст. Для доработки укажите «предыдущий ответ»."),
                            ("Скриншот", "Нажмите «Скриншот». Окно на мгновение скроется, и модель автоматически разберёт изображение выбранного экрана."),
-                           ("История", "Листайте ответы стрелками внизу. Нажмите на счётчик, чтобы выбрать вопрос. Карандаш вернёт вопрос в строку ввода."),
+                           ("История", "Листайте ответы стрелками внизу. Нажмите на счётчик для выбора вопроса. Значок диалога показывает или скрывает текст вопроса. Карандаш вернёт его в строку ввода."),
                            ("Управление окном", "Перетащите окно за верхний край или дважды нажмите на свободное место вверху, чтобы развернуть его. Esc закрывает настройки.")):
             body.addWidget(label(title, "section"))
             detail = label(tip)
+            if title == "Спросить":
+                self.ask_help = detail
             detail.setWordWrap(True)
             body.addWidget(detail)

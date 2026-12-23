@@ -2,19 +2,19 @@ import sys
 import time
 from dataclasses import replace
 
-from PySide6.QtCore import QLockFile, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QLockFile, QSignalBlocker, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .audio import Loopback, outputs
 from .buffer import MIN_RMS
 from .capture import Capture
+from .directives import DirectRequest, direct_request
 from .engines import AUDIO, LOCAL
-from .hotkeys import Hotkeys
+from .hotkeys import Hotkeys, display
 from .microphone import VoiceInput
 from .profile import Profile, load_profile
 from .profile_view import ProfileDialog
-from .questions import Dialogue, QuestionGroup, question_parts
+from .questions import Dialogue, QuestionGroup, code_followup, coding_task, question_parts
 from .segments import Segmenter
 from .selection import TaskEditor
 from .session import Session, SpokenQuestion, Transcriber
@@ -46,6 +46,10 @@ class Assistant(Window):
         self.resume_button.clicked.connect(self.configure_profile)
         self.segments = Segmenter()
         self.worker = Session()
+        self.worker.switch_model(self.generator.currentData())
+        self.generator.currentIndexChanged.connect(self.change_generator)
+        self.generator.setEnabled(False)
+        self.recognizer.setEnabled(False)
         self.transcriber = Transcriber(self.worker)
         self.transcriber.result.connect(self.heard)
         self.voice = VoiceInput(self.microphones, self.mic_meter, self.mic_status, self.transcriber, self.dialogue)
@@ -58,7 +62,9 @@ class Assistant(Window):
         self.hotkeys = Hotkeys(self, (self.by_audio, self.toggle, self.abort, self.by_screen))
         self.screen_task.clicked.connect(self.by_screen)
         self.chat.review.connect(self.review_task)
-        self.keys.clicked.connect(self.configure)
+        self.keys.clicked.connect(lambda: self.configure())
+        for entry in self.settings.bindings.values():
+            entry.chosen.connect(self.configure)
         self.listen.clicked.connect(self.toggle)
         self.auto.toggled.connect(self.change_auto)
         self.stop.clicked.connect(self.reset)
@@ -70,7 +76,6 @@ class Assistant(Window):
         self.refresh.clicked.connect(self.scan)
         self.devices.currentIndexChanged.connect(self.device_changed)
         self.question.textChanged.connect(self.question_changed)
-        QShortcut(QKeySequence("Escape"), self, activated=lambda: self.dismiss() or self.abort())
         self.poll = QTimer(self, interval=50)
         self.poll.timeout.connect(self.tick)
         # A keypress on the final syllable may precede the last WASAPI packets.
@@ -92,12 +97,33 @@ class Assistant(Window):
             return True, 0
         return super().nativeEvent(event_type, message)
 
-    def configure(self):
-        self.hotkeys.configure()
+    def configure(self, name=None, text=None):
+        error = self.hotkeys.update(name, text)
         self.update_keys()
+        if error:
+            if name is not None:
+                self.settings.bindings[name].value.setText("Занято" if "занят" in error or "назначено" in error else "Не принято")
+                QTimer.singleShot(1400, self.restore_keys)
+            self.settings.key_hint.setText(error)
+        elif name is None and self.hotkeys.conflict:
+            self.settings.key_hint.setText("Часть стандартных сочетаний занята в Windows. Показаны доступные замены.")
+        else:
+            self.settings.key_hint.setText("Нажмите на строку и введите сочетание. Esc отменяет ввод.")
+
+    def restore_keys(self):
+        for row in self.settings.bindings.values():
+            if not row.recording:
+                row.set_binding(row.binding)
 
     def change_format(self):
         self.worker.detailed = self.prompt_style.currentIndex() == 0
+
+    def change_generator(self):
+        if self.generator.isEnabled() and self.loaded:
+            self.loaded = False
+            self.status.setText("Загрузка модели ответов…")
+            self.enable_actions()
+            self.worker.switch_model(self.generator.currentData())
 
     def show_profile_state(self):
         loaded = bool(self.profile.resume)
@@ -118,16 +144,33 @@ class Assistant(Window):
             self.note.setText("Резюме учитывается в ответах." if self.profile.resume else "Настройки обновлены. Резюме не подключено.")
         editor.deleteLater()
 
-    def update_keys(self):
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.ActivationChange and self.isActiveWindow() and hasattr(self, "hotkeys"):
+            self.refresh_shortcuts()
+
+    def refresh_shortcuts(self):
+        if self.closing or any(row.recording for row in self.settings.bindings.values()):
+            return
+        current = self.hotkeys.effective()
+        if current != self.bindings:
+            self.update_keys(current)
+
+    def update_keys(self, current=None):
         answer, pause, cancel, screen = self.hotkeys.names
-        for label, name in zip(self.settings.bindings, self.hotkeys.names):
-            label.setText(name)
-        self.screen_task.setToolTip("Снять экран и получить ответ   " + screen)
-        self.ask.setToolTip("Спросить по звуку   " + answer)
-        self.listen.setToolTip("Слушать / пауза   " + pause)
-        self.cancel.setToolTip("Отменить запрос   " + cancel)
-        self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\n"
-                             f"Отмена   {cancel}\nЗадача с экрана   {screen}")
+        self.set_shortcuts(current or self.hotkeys.effective())
+        temporary = [k for k, text in self.bindings.items() if self.hotkeys.values[k] != text]
+        for name in temporary:
+            row = self.settings.bindings[name]
+            row.setToolTip(f"{display(self.hotkeys.values[name])} занято другой программой. Временно действует {display(self.bindings[name])}.")
+        if temporary:
+            self.note.setText("Некоторые сочетания заняты. Временные замены указаны в настройках клавиш.")
+        for btn, action in ((self.previous, "previous"), (self.next_page, "next")):
+            btn.setToolTip(btn.accessibleName() + "   " + display(self.bindings[action]))
+        self.screen_task.setToolTip(f"Снять экран и получить ответ   {display(self.bindings['screen'])}   ·   {display(screen)}")
+        self.ask.setToolTip("Спросить по звуку   " + display(answer))
+        self.listen.setToolTip(f"Слушать / пауза   {display(self.bindings['pause'])}   ·   {display(pause)}")
+        self.cancel.setToolTip(f"Отменить запрос   {display(self.bindings['cancel'])}   ·   {display(cancel)}")
         if self.hotkeys.conflict:
             self.note.setText("Часть клавиш занята. Проверьте замены в меню клавиатуры.")
 
@@ -190,6 +233,18 @@ class Assistant(Window):
         self.auto.setEnabled(not self.testing)
         self.microphones.setEnabled(not self.testing and self.microphones.count() > 1)
         self.recognizer.setEnabled(self.loaded and not self.testing and self.worker.russian is not None)
+        self.generator.setEnabled(self.loaded and not (self.live or self.testing or self.busy or self.reviewing))
+        if not self.loaded:
+            hint = self.status.text()
+        elif self.live:
+            hint = "Поставьте захват на паузу, чтобы сменить модель."
+        elif self.busy or self.reviewing:
+            hint = "Сменить модель можно после завершения запроса."
+        elif self.generator.count() == 1:
+            hint = "Установлена одна модель. Дополнительные модели можно положить в папку models рядом с EXE."
+        else:
+            hint = "При смене модели история и профиль сохраняются."
+        self.settings.model_hint.setText(self.worker.model_warning or hint)
         self.demo.setEnabled(self.loaded and not self.live and not self.busy and
                              device is not None and device.playback is not None)
         self.screen_task.setEnabled(self.loaded and not self.testing and not self.reviewing and not self.solving)
@@ -203,8 +258,13 @@ class Assistant(Window):
 
     def on_ready(self):
         self.loaded = True
+        if self.worker.active_model:
+            with QSignalBlocker(self.generator):
+                self.generator.setCurrentIndex(self.generator.findData(self.worker.active_model))
+            self.quick.prefs.setValue("generator", self.worker.active_model)
         if self.worker.russian is None:
-            self.recognizer.setCurrentIndex(1)
+            with QSignalBlocker(self.recognizer):
+                self.recognizer.setCurrentIndex(1)
             self.note.setText("GigaAM недоступна. Включено распознавание Whisper.")
         self.status.setText("●  Модели готовы")
         self.enable_actions()
@@ -318,7 +378,7 @@ class Assistant(Window):
             frames = self.audio.buffer.drain()
             now = time.monotonic()
             self.dialogue.expire(now)
-            self.voice.poll(self.audio, now)
+            self.voice.poll(self.audio, now, self.recognizer.currentData())
             if self.testing:
                 if now - self.demo_start > 10:
                     self.disconnected()
@@ -460,17 +520,29 @@ class Assistant(Window):
             self.note.setText("Нет недавней речи. Проверьте выход и нажмите сразу после вопроса.")
             return
         context = self.dialogue.background(True) if self.voice.active else ""
-        self.submit(SpokenQuestion(sound, context) if context else sound)
+        previous = self.dialogue.series
+        task = previous.text if previous and coding_task(previous.text) else ""
+        self.submit(SpokenQuestion(sound, context, task) if context or task else sound)
 
     def by_text(self):
         if self.loaded and not self.testing and not self.reviewing and self.question.toPlainText().strip():
             text = self.question.toPlainText().strip()
             if len(text) > 1600:
-                self.note.setText("Сократите вопрос до 1600 символов.")
+                self.note.setText("Сократите запрос до 1600 символов.")
                 return
             self.discard_speech()
             self.question.clear()
+            request = direct_request(text, self.chat.selected_answer)
+            if code_followup(text) and self.chat.index >= 0:
+                previous = self.chat.pages[self.chat.index][0].source
+                if coding_task(previous):
+                    request = DirectRequest(previous + "\n\nУточнение\n" + text)
             self.chat.begin(text)
+            if request:
+                if self.live and coding_task(request.text):
+                    self.dialogue.remember(time.monotonic(), request.text, QuestionGroup((request.text,)))
+                self.submit(request)
+                return
             context = self.dialogue.background(True) if self.voice.active else ""
             if self.live:
                 self.dialogue.remember(time.monotonic(), text)
@@ -481,13 +553,16 @@ class Assistant(Window):
         self.automatic_request = automatic
         self.busy = True
         self.started = time.monotonic() if since is None else since
-        self.solving = isinstance(content, (ScreenTask, ScreenFrame))
+        self.solving = isinstance(content, (ScreenTask, ScreenFrame, DirectRequest))
         base = self.profile if self.knowledge.isChecked() else Profile()
         profile = Profile() if self.solving else replace(base, spoken=tuple(self.dialogue.spoken))
         self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData(), profile=profile)
         self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
-        if self.solving:
+        if isinstance(content, DirectRequest):
+            self.timing.setText("Выполняю…")
+            self.note.setText("Автоответы продолжатся после выполнения запроса.")
+        elif self.solving:
             self.timing.setText("Анализирую…")
             self.note.setText("Разбираю экран локально. Автоответы продолжатся после решения.")
         self.enable_actions()
@@ -501,29 +576,33 @@ class Assistant(Window):
             if self.live:
                 self.dialogue.remember(time.monotonic(), value)
             self.timing.setText("Готовлю ответ…")
+        elif kind == "retry":
+            self.chat.retry()
+            self.timing.setText("Проверяю код…")
+        elif kind == "revise":
+            self.chat.revise(value)
         elif kind == "piece":
             if not self.chat.answer:
                 self.timing.setText("Печатаю…")
             self.chat.append(value)
         else:
             self.busy = False
-            from_screen = self.solving
-            if self.solving:
-                self.solving = False
-                if kind == "done":
-                    self.chat.finish_task()
+            was_task = self.solving
+            self.solving = False
+            if kind == "done":
+                self.chat.finish_task()
             elapsed = time.monotonic() - self.started
             duration = "< 0,1 с" if elapsed < .1 else f"{elapsed:.1f} с".replace(".", ",")
             self.timing.setText(duration if kind == "done" else "")
             if kind == "error":
                 self.note.setText(value)
-            elif from_screen:
+            elif was_task:
                 self.note.clear()
                 self.note.hide()
             elif self.live and self.auto.isChecked():
                 self.note.setText(AUTO_NOTE)
             else:
-                self.note.setText("Чтобы поправить вопрос, нажмите карандаш рядом с ним.")
+                self.note.setText("Чтобы поправить вопрос, нажмите карандаш внизу.")
             self.enable_actions()
 
     def edit_question(self, text):
@@ -532,7 +611,8 @@ class Assistant(Window):
             return
         self.question.setPlainText(text)
         self.question.setFocus()
-        self.note.setText("Исправьте вопрос и нажмите Ctrl+Enter. Ответ появится в конце диалога.")
+        send = display(self.bindings["submit"])
+        self.note.setText(f"Исправьте вопрос и нажмите {send}. Ответ появится в конце диалога.")
 
     def copy_answer(self, text):
         QApplication.clipboard().setText(text)

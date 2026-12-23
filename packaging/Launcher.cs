@@ -13,7 +13,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Реплика")]
 [assembly: AssemblyProduct("Реплика")]
-[assembly: AssemblyVersion("0.5.2.0")]
+[assembly: AssemblyVersion("0.6.2.0")]
 
 internal class Launcher {
     static readonly string Root = Path.Combine(
@@ -105,7 +105,7 @@ internal class Launcher {
             }
             if (window.Visible) {
                 foreach (string folder in new [] { runtime, resources })
-                    File.WriteAllText(Path.Combine(folder, ".ready"), "0.5.2");
+                    File.WriteAllText(Path.Combine(folder, ".ready"), "0.6.2");
             }
         }
     }
@@ -153,6 +153,11 @@ internal class Launcher {
                     start.UseShellExecute = false;
                     start.CreateNoWindow = true;
                     start.EnvironmentVariables["INTERVIEW_HOME"] = resources;
+                    start.EnvironmentVariables["REPLIKA_PACKAGE_MODELS"] =
+                        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(package)), "models");
+                    if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("REPLIKA_MODEL_DIR")))
+                        start.EnvironmentVariables["REPLIKA_MODEL_DIR"] = Path.Combine(
+                            Environment.GetEnvironmentVariable("INTERVIEW_HOME") ?? @"D:\InterviewAssistant", "models");
                     string vision = VisionFolder(package);
                     if (vision != null) start.EnvironmentVariables["REPLIKA_VISION_HOME"] = Path.GetFullPath(vision);
                     Process.Start(start);

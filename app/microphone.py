@@ -68,7 +68,7 @@ class VoiceInput(QObject):
         self.status.setText("Нет связи")
         self.warning.emit("Микрофон недоступен. Продолжаю слушать наушники.")
 
-    def poll(self, audio, now):
+    def poll(self, audio, now, speech_mode=True):
         if not self.active:
             return
         try:
@@ -80,7 +80,7 @@ class VoiceInput(QObject):
             return
         self.meter.push(audio.mic_buffer.level())
         for started, stamp, sound in self.detector.feed(audio.mic_buffer.drain(), now):
-            self.transcriber.enqueue(started, stamp, sound, True, microphone=True)
+            self.transcriber.enqueue(started, stamp, sound, speech_mode, microphone=True)
         if self.detector.speaking:
             self.status.setText("●  Вы говорите")
         elif self.last is not None and now - self.last < 3:

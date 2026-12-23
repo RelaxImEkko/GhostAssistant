@@ -3,7 +3,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPoint, QRect, Qt,
                             QVariantAnimation)
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
-                               QComboBox, QMenu, QScrollArea, QSlider, QTabBar, QWidget)
+                               QComboBox, QScrollArea, QWidget)
 
 
 def tween(parent, start=0., ms=180):
@@ -29,10 +29,20 @@ class Hover(QWidget):
     def __init__(self, owner):
         super().__init__(owner)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WA_NoSystemBackground)
         self.setFocusPolicy(Qt.NoFocus)
         self.fade = tween(self)
+        self.fade.finished.connect(self.finish)
         self.radius = 8
+        self.hide()
+
+    def finish(self):
+        if self.fade.endValue() == 0:
+            self.hide()
+
+    def clear(self):
+        self.fade.stop()
+        self.fade.setStartValue(0.)
+        self.fade.setEndValue(0.)
         self.hide()
 
     def move_to(self, rect):
@@ -71,22 +81,20 @@ class Motion(QObject):
         layer = getattr(obj, "hover_layer", None)
         if kind in (QEvent.Hide, QEvent.Leave, QEvent.EnabledChange):
             if layer:
-                animate(layer.fade, 0)
+                if kind == QEvent.Leave:
+                    animate(layer.fade, 0)
+                else:
+                    layer.clear()
             return False
-        if not obj.isEnabled():
+        if not obj.isEnabled() or getattr(obj, "custom_hover", False):
             return False
-        if isinstance(obj, (QAbstractButton, QSlider, QComboBox)):
+        if isinstance(obj, (QAbstractButton, QComboBox)):
             if kind == QEvent.MouseMove:
                 return False
             rect = obj.rect()
-        elif isinstance(obj, QTabBar):
-            rect = obj.tabRect(obj.tabAt(event.position().toPoint()))
-        elif isinstance(obj, QMenu):
-            action = obj.actionAt(event.position().toPoint())
-            rect = obj.actionGeometry(action) if action else QRect()
         elif isinstance(obj.parentWidget(), QAbstractItemView) and obj.parentWidget().viewport() is obj:
             view = obj.parentWidget()
-            rect = view.visualRect(view.indexAt(event.position().toPoint()))
+            rect = view.visualRect(view.indexAt(event.position().toPoint())).adjusted(2, 1, -2, -1)
         else:
             return False
         if not layer:
