@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .audio import Loopback, outputs
 from .buffer import MIN_RMS
+from .capture import Capture
 from .engines import LOCAL
 from .hotkeys import Hotkeys
 from .microphone import VoiceInput
@@ -16,7 +17,9 @@ from .profile import Profile, load_profile
 from .profile_view import ProfileDialog
 from .questions import Dialogue, QuestionGroup, question_parts
 from .segments import Segmenter
+from .selection import TaskEditor
 from .session import Session, SpokenQuestion, Transcriber
+from .tasks import ScreenTask
 from .ui import icon, INK
 from .window import Window
 
@@ -31,6 +34,8 @@ class Assistant(Window):
         super().__init__()
         self.audio = None
         self.live = self.testing = self.loaded = self.busy = False
+        self.reviewing = self.solving = False
+        self.capture = Capture(self, self.captured)
         self.closing = False
         self.ident = 0
         self.automatic_request = False
@@ -50,7 +55,9 @@ class Assistant(Window):
         self.worker.ready.connect(self.on_ready)
         self.worker.failed.connect(self.on_failed)
         self.worker.update.connect(self.received)
-        self.hotkeys = Hotkeys(self, (self.by_audio, self.toggle, self.abort))
+        self.hotkeys = Hotkeys(self, (self.by_audio, self.toggle, self.abort, self.by_screen))
+        self.screen_task.clicked.connect(self.by_screen)
+        self.chat.review.connect(self.review_task)
         self.keys.clicked.connect(self.configure)
         self.pin.clicked.connect(self.set_pinned)
         self.listen.clicked.connect(self.toggle)
@@ -120,11 +127,13 @@ class Assistant(Window):
             self.note.setText("Не удалось изменить закрепление окна.")
 
     def update_keys(self):
-        answer, pause, cancel = self.hotkeys.names
+        answer, pause, cancel, screen = self.hotkeys.names
+        self.screen_task.setToolTip("Выделить задачу на экране   " + screen)
         self.ask.setToolTip("Ответить по звуку   " + answer)
         self.listen.setToolTip("Слушать / пауза   " + pause)
         self.cancel.setToolTip("Отменить запрос   " + cancel)
-        self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\nОтмена   {cancel}")
+        self.keys.setToolTip(f"Ответить по звуку   {answer}\nСлушать / пауза   {pause}\n"
+                             f"Отмена   {cancel}\nЗадача с экрана   {screen}")
         if self.hotkeys.conflict:
             self.note.setText("Часть клавиш занята. Проверьте замены в меню клавиатуры.")
 
@@ -189,7 +198,8 @@ class Assistant(Window):
         self.recognizer.setEnabled(self.loaded and not self.testing and self.worker.russian is not None)
         self.demo.setEnabled(self.loaded and not self.live and not self.busy and
                              device is not None and device.playback is not None)
-        self.ask.setEnabled(self.live and self.loaded and not self.testing)
+        self.screen_task.setEnabled(self.loaded and not self.testing and not self.reviewing and not self.solving)
+        self.ask.setEnabled(self.live and self.loaded and not self.testing and not self.reviewing)
         self.manual.setEnabled(self.loaded and not self.testing and bool(self.question.toPlainText().strip()))
 
     def on_ready(self):
@@ -322,7 +332,7 @@ class Assistant(Window):
                         sound = self.audio.buffer.question()
                         self.pause()
                         self.send_audio(sound)
-            elif self.auto.isChecked() and not self.tail.isActive():
+            elif self.auto.isChecked() and not (self.tail.isActive() or self.reviewing or self.solving):
                 for started, stamp, audio in self.segments.feed(frames, now):
                     self.recognizing = self.transcriber.enqueue(started, stamp, audio, self.recognizer.currentData())
                     self.enable_actions()
@@ -343,6 +353,8 @@ class Assistant(Window):
         if self.recognizing == serial:
             self.recognizing = None
             self.enable_actions()
+        if self.reviewing or self.solving:
+            return
         if failed:
             self.note.setText("Не удалось распознать фразу. Попробуйте сменить режим распознавания.")
             return
@@ -377,6 +389,53 @@ class Assistant(Window):
             self.enable_actions()
             return
         self.submit(group, automatic=True, since=stamp)
+
+    def by_screen(self):
+        if not self.screen_task.isEnabled() or QApplication.activeModalWidget():
+            return
+        self.abort()
+        self.reviewing = True
+        self.enable_actions()
+        self.capture.start()
+
+    def captured(self, image):
+        if self.closing:
+            return
+        if image is None:
+            self.reviewing = False
+            self.note.setText("Выделение отменено.")
+            self.enable_actions()
+        else:
+            self.review_task(image=image)
+
+    def review_task(self, task=None, *, image=None):
+        if task and not self.screen_task.isEnabled():
+            return
+        if not self.reviewing:
+            self.abort()
+        self.reviewing = True
+        self.enable_actions()
+        editor = TaskEditor(image, self, task=task)
+        if image is not None and image.isNull():
+            editor.status.setText("Не удалось прочитать область. Выделите заново или вставьте текст.")
+        result = editor.exec()
+        self.reviewing = False
+        editor.deleteLater()
+        self.enable_actions()
+        if self.closing:
+            return
+        if result == TaskEditor.RETAKE:
+            QTimer.singleShot(0, self.by_screen)
+        elif editor.task:
+            self.solve_task(editor.task)
+        else:
+            self.note.setText("Задача отменена. Снимок удалён.")
+
+    def solve_task(self, task):
+        self.discard_speech()
+        self.dialogue.clear()
+        self.chat.begin(task.text, task=task)
+        self.submit(task)
 
     def by_audio(self):
         if self.ask.isEnabled():
@@ -425,10 +484,13 @@ class Assistant(Window):
         self.automatic_request = automatic
         self.busy = True
         self.started = time.monotonic() if since is None else since
-        profile = replace(self.profile, spoken=tuple(self.dialogue.spoken))
+        self.solving = isinstance(content, ScreenTask)
+        profile = Profile() if self.solving else replace(self.profile, spoken=tuple(self.dialogue.spoken))
         self.ident = self.worker.replace(content, use_russian=self.recognizer.currentData(), profile=profile)
         self.timing.setText("Распознаю…" if isinstance(content, (bytes, SpokenQuestion)) else "Готовлю ответ…")
         self.note.setText("Уточнения добавятся к текущему вопросу." if automatic else "Повторный запрос заменит текущий.")
+        if self.solving:
+            self.note.setText("Разбираю задачу. Автоответы продолжатся после решения.")
         self.enable_actions()
 
     def received(self, ident, kind, value):
@@ -445,6 +507,10 @@ class Assistant(Window):
             self.chat.append(value)
         else:
             self.busy = False
+            if self.solving:
+                self.solving = False
+                if kind == "done":
+                    self.chat.finish_task()
             elapsed = time.monotonic() - self.started
             duration = "< 0,1 с" if elapsed < .1 else f"{elapsed:.1f} с".replace(".", ",")
             self.timing.setText(duration if kind == "done" else "")
@@ -469,6 +535,10 @@ class Assistant(Window):
         self.note.setText("Подсказка скопирована.")
 
     def abort(self):
+        if self.capture.layers:
+            self.capture.cancel()
+            return
+        self.solving = False
         self.tail.stop()
         pending = self.recognizing is not None or self.segments.speaking or self.waiting is not None
         if pending or self.busy:
@@ -499,6 +569,8 @@ class Assistant(Window):
 
     def closeEvent(self, event):
         self.closing = True
+        if self.capture.layers:
+            self.capture.cancel()
         self.tail.stop()
         self.hotkeys.clear()
         self.voice.stop(self.audio)

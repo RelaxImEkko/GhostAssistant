@@ -466,9 +466,44 @@ class WindowTests(unittest.TestCase):
         self.w.audio.buffer.question.assert_not_called()
 
     def test_conflict_uses_other_keys(self):
-        other = Hotkeys(QWidget(), (print, print, print))
+        other = Hotkeys(QWidget(), (print, print, print, print))
         try:
             self.assertTrue(other.conflict)
             self.assertTrue(set(other.names).isdisjoint(self.w.hotkeys.names))
         finally:
             other.clear()
+
+    def test_screen_hotkey_cancel_and_following_voice(self):
+        w = self.w
+        w.listen.click()
+        with patch.object(w.capture, "start") as start:
+            self.hotkey(104)
+            start.assert_called_once()
+            self.listen_to(3, "Что такое SQL?")
+            self.assertFalse(w.worker.pending)
+            w.captured(None)
+        self.assertTrue(w.live)
+        self.listen_to(5, "Что такое Python?")
+        self.assertIn("Python", w.worker.pending[1].text)
+
+    def test_task_stays_in_chat_and_cannot_be_replaced_by_autoanswer(self):
+        from app.tasks import ScreenTask
+        from app.profile import Profile
+        w = self.w
+        w.profile = Profile("Профиль")
+        w.listen.click()
+        task = ScreenTask("Как найти минимум списка?")
+        w.solve_task(task)
+        ident = w.ident
+        self.assertEqual(w.worker.pending[3], Profile())
+        self.listen_to(4, "Какой у вас опыт?")
+        self.assertEqual(w.ident, ident)
+        w.received(ident, "piece", "Код\n```py\nmin(nums)\n```")
+        w.received(ident, "done", "")
+        self.assertEqual(w.chat.items[0].task, task)
+        self.assertTrue(w.chat.items[-1].copy_code.isVisible())
+        self.assertFalse(w.chat.items[-1].body.document().findBlockByNumber(1).isVisible())
+        self.listen_to(6, "Что такое HTTP?")
+        self.assertGreater(w.ident, ident)
+        self.assertEqual(w.worker.pending[3], w.profile)
+        self.assertNotIn(task.text, w.worker.pending[1].prompt)

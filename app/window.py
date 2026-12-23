@@ -94,7 +94,7 @@ class Window(QWidget):
         self.pin.setCheckable(True)
         self.resume_button = button("resume", "Резюме", "Резюме, вакансия и мои ответы")
         self.resume_button.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.3.1"), None, self.status,
+        row(layout, logo, label("Реплика", "brand"), label("0.4"), None, self.status,
             self.resume_button, self.pin, self.keys)
         layout.addSpacing(2)
 
@@ -163,4 +163,6 @@ class Window(QWidget):
         self.manual.setFixedSize(44, 44)
         self.cancel.setFixedSize(44, 44)
         self.ask.setFixedHeight(44)
-        row(layout, self.ask, self.question, self.cancel, self.manual)
+        self.screen_task = button("screen", "С экрана", "Выделить задачу на экране")
+        self.screen_task.setFixedHeight(44)
+        row(layout, self.ask, self.screen_task, self.question, self.cancel, self.manual)

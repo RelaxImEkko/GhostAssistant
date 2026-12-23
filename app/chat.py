@@ -3,11 +3,29 @@ from datetime import datetime
 from math import ceil
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
                                QTextEdit, QVBoxLayout, QWidget)
 
+from .tasks import code_block
 from .ui import button, icon
+
+
+class SolutionStyle(QSyntaxHighlighter):
+    def highlightBlock(self, text):
+        fence = text.strip().startswith("```")
+        code = self.previousBlockState() == 1
+        self.setCurrentBlockState(int(code != fence))
+        fmt = QTextCharFormat()
+        if code or fence:
+            fmt.setFontFamilies(["Consolas"])
+            fmt.setForeground(QColor("#a1c2bb" if fence else "#edfff9"))
+        elif text.strip(" #:*") in {"Идея", "Код", "Сложность", "Крайние случаи"}:
+            fmt.setForeground(QColor("#80efd3"))
+            fmt.setFontWeight(700)
+        else:
+            return
+        self.setFormat(0, len(text), fmt)
 
 
 class MessageText(QTextEdit):
@@ -28,9 +46,10 @@ class MessageText(QTextEdit):
 class Message(QFrame):
     selected = Signal(str)
 
-    def __init__(self, answer, text):
+    def __init__(self, answer, text, task=None):
         super().__init__()
         self.answer = answer
+        self.task = task
         self.setObjectName("agentBubble" if answer else "questionBubble")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 8, 14, 12)
@@ -49,9 +68,22 @@ class Message(QFrame):
         head.addWidget(self.author)
         head.addWidget(self.time)
         head.addStretch()
+        if task:
+            if answer:
+                self.copy_code = button("code", "Код", "Скопировать только код")
+                self.copy_code.setFixedSize(86, 27)
+                self.copy_code.hide()
+                self.copy_code.clicked.connect(lambda: self.selected.emit(code_block(self.body.toPlainText())))
+                head.addWidget(self.copy_code)
+            else:
+                self.author.setText("Задача с экрана")
         head.addWidget(self.action)
         layout.addLayout(head)
         self.body = MessageText()
+        if task and answer:
+            self.highlight = SolutionStyle(self.body.document())
+        elif task:
+            self.body.setStyleSheet('QTextEdit#messageText {font: 15px "Consolas";}')
         self.body.setAccessibleName(self.author.text())
         self.body.setPlainText(text)
         layout.addWidget(self.body)
@@ -76,6 +108,7 @@ class Message(QFrame):
 
 class ChatHistory(QScrollArea):
     edit = Signal(str)
+    review = Signal(object)
     copy = Signal(str)
 
     def __init__(self):
@@ -121,10 +154,13 @@ class ChatHistory(QScrollArea):
         for item in self.items:
             item.fit(self.viewport().width() - 8)
 
-    def _add(self, answer, text):
+    def _add(self, answer, text, task=None):
         self.empty.hide()
-        item = Message(answer, text)
-        item.selected.connect(self.copy if answer else self.edit)
+        item = Message(answer, text, task)
+        if task and not answer:
+            item.selected.connect(lambda _: self.review.emit(task))
+        else:
+            item.selected.connect(self.copy if answer else self.edit)
         self.items.append(item)
         self.column.insertWidget(self.column.count() - 1, item, 0, Qt.AlignRight if answer else Qt.AlignLeft)
         item.show()
@@ -146,23 +182,38 @@ class ChatHistory(QScrollArea):
     def answer(self):
         return self.items[-1].body.toPlainText() if self.items and self.items[-1].answer else ""
 
-    def begin(self, text, *, extend=False):
+    def begin(self, text, *, extend=False, task=None):
         if extend and self.items:
             if self.items[-1].answer:
                 self._pop()
             self.items[-1].body.setPlainText(text)
             self.items[-1].fit(self.viewport().width() - 8)
         else:
-            self._add(False, text)
+            self._add(False, text, task)
 
     def append(self, piece):
         if not self.items:
             return
         if not self.items[-1].answer:
-            self._add(True, piece)
+            self._add(True, piece, self.items[-1].task)
         else:
             self.items[-1].append(piece)
             self.items[-1].fit(self.viewport().width() - 8)
+
+    def finish_task(self):
+        if self.items and self.items[-1].answer and self.items[-1].task:
+            item = self.items[-1]
+            if code_block(self.answer):
+                item.copy_code.show()
+                doc = item.body.document()
+                block = doc.begin()
+                while block.isValid():
+                    if block.text().strip().startswith("```"):
+                        block.setVisible(False)
+                        block.setLineCount(0)
+                    block = block.next()
+                doc.markContentsDirty(0, doc.characterCount())
+                item.fit(self.viewport().width() - 8)
 
     def clear(self):
         while self.items:

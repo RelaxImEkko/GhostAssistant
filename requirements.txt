@@ -7,3 +7,11 @@ onnxruntime==1.32.0
 numpy==2.5.5
 webrtcvad-wheels==2.0.14.post1
 pypdf==7.4.2
+typing_extensions==4.15.0
+winrt-runtime==3.2.1
+winrt-Windows.Foundation==3.2.1
+winrt-Windows.Foundation.Collections==3.2.1
+winrt-Windows.Globalization==3.2.1
+winrt-Windows.Graphics.Imaging==3.2.1
+winrt-Windows.Media.Ocr==3.2.1
+winrt-Windows.Storage.Streams==3.2.1

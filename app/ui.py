@@ -8,6 +8,8 @@ from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
 MINT = "#65e4c2"
 INK = "#0e1b19"
 PATHS = {
+    "screen": "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M8 9h8m-8 3h8m-8 3h5",
+    "code": "M8 6l-6 6 6 6m8-12 6 6-6 6M14 4l-4 16",
     "wave": "M3 10v4m4-8v12m5-15v18m5-14v10m4-8v6",
     "headset": "M3 14v-2a9 9 0 0 1 18 0v2M3 14a2 2 0 0 1 2-2h2v8H5a2 2 0 0 1-2-2zM21 14a2 2 0 0 0-2-2h-2v8h2a2 2 0 0 0 2-2z",
     "play": "M6 4l13 8-13 8Z",

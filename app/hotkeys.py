@@ -14,6 +14,7 @@ OPTIONS = {
     "Ответить по звуку": (("Ctrl+Alt+Enter", 3, 13), ("Ctrl+Alt+Q", 3, 81), ("Ctrl+Shift+F8", 6, 119)),
     "Слушать / пауза": (("Ctrl+Alt+P", 3, 80), ("Ctrl+Alt+S", 3, 83), ("Ctrl+Shift+F9", 6, 120)),
     "Отмена": (("Ctrl+Alt+Backspace", 3, 8), ("Ctrl+Alt+X", 3, 88), ("Ctrl+Shift+F10", 6, 121)),
+    "Задача с экрана": (("Ctrl+Alt+E", 3, 69), ("Ctrl+Alt+R", 3, 82), ("Ctrl+Shift+F7", 6, 118)),
 }
 PREFS = LOCAL / "keys.txt"
 

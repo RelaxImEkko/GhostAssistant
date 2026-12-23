@@ -12,6 +12,7 @@ from .phrasing import compose
 from .profile import Profile
 from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
+from .tasks import ScreenTask, TASK_INSTRUCTIONS, TASK_TOKENS
 
 
 @dataclass(frozen=True)
@@ -120,6 +121,16 @@ class Session(QThread):
             return recognize(stt or self.stt_url, audio, IT_TERMS)
 
     def respond(self, ident, content, stt, llm, use_russian=False, profile=Profile()):
+        if isinstance(content, ScreenTask):
+            if ident != self.current:
+                return
+            for _, piece in stream_answer(llm, content.prompt, instructions=TASK_INSTRUCTIONS, max_tokens=TASK_TOKENS):
+                if ident != self.current:
+                    return
+                self.update.emit(ident, "piece", piece)
+            if ident == self.current:
+                self.update.emit(ident, "done", "")
+            return
         context = ""
         if isinstance(content, SpokenQuestion):
             context, content = content.context, content.audio
