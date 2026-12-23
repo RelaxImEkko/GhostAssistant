@@ -94,7 +94,7 @@ class Window(QWidget):
         self.pin.setCheckable(True)
         self.resume_button = button("resume", "Резюме", "Резюме, вакансия и мои ответы")
         self.resume_button.setCheckable(True)
-        row(layout, logo, label("Реплика", "brand"), label("0.3"), None, self.status,
+        row(layout, logo, label("Реплика", "brand"), label("0.3.1"), None, self.status,
             self.resume_button, self.pin, self.keys)
         layout.addSpacing(2)
 

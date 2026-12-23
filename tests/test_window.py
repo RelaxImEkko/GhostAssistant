@@ -135,6 +135,28 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(w.dialogue.spoken)
         self.assertEqual(w.profile.resume, snapshot.resume)
 
+    def test_spoken_answer_updates_the_next_reply_in_chat(self):
+        from app.profile import Profile
+        w = self.w
+        w.profile = Profile("Создал с нуля каталог книг на Python.")
+        w.microphones.setCurrentIndex(1)
+        w.listen.click()
+
+        def ask():
+            w.question.setPlainText("Что вы создали на Python? Сколько недель заняла первая версия?")
+            w.manual.click()
+            ident, question, _, profile = w.worker.pending
+            w.worker.respond(ident, question, "", "", profile=profile)
+            self.assertFalse(w.busy)
+            return w.chat.answer
+
+        self.assertIn("Нет подтверждённых данных", ask())
+        w.voice.heard(1, time.monotonic(), "Разработка первой версии заняла три недели.", False)
+        self.assertEqual(len(w.chat.items), 2)
+        self.assertEqual(ask(), "Я с нуля создал каталог книг на Python. На первую версию ушло три недели.")
+        self.assertEqual(len(w.chat.items), 4)
+        self.assertIn("Нет подтверждённых данных", w.chat.items[1].body.toPlainText())
+
     def test_microphone_error_keeps_playback_and_blocks_late_results(self):
         w = self.w
         w.microphones.setCurrentIndex(1)

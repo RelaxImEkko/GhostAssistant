@@ -8,6 +8,7 @@ from .answers import (CONTEXT_INSTRUCTIONS, INSTRUCTIONS, REFERENCE_INSTRUCTIONS
                       SERIES_INSTRUCTIONS, stream_answer)
 from .engines import LOCAL, answer_engine, speech_engine
 from .grounding import Evidence
+from .phrasing import compose
 from .profile import Profile
 from .questions import QuestionGroup, question_parts
 from .speech import IT_TERMS, RussianSpeech, recognize
@@ -132,8 +133,12 @@ class Session(QThread):
             self.update.emit(ident, "question", content)
         group = content if isinstance(content, QuestionGroup) else QuestionGroup(question_parts(content), context)
         evidence = Evidence(profile)
-        grounded = [evidence.personal(part) for part in group.parts]
-        if any(grounded):
+        grounded = evidence.series(group.parts)
+        if ident != self.current:
+            return
+        if grounded and all(grounded):
+            self.update.emit(ident, "piece", compose(grounded))
+        elif any(grounded):
             for i, (part, fact) in enumerate(zip(group.parts, grounded), 1):
                 if ident != self.current:
                     return
@@ -141,7 +146,7 @@ class Session(QThread):
                     prefix = "\n\n" if i > 1 else ""
                     self.update.emit(ident, "piece", f"{prefix}{i}. ")
                 if fact:
-                    self.update.emit(ident, "piece", fact)
+                    self.update.emit(ident, "piece", compose([fact]))
                 else:
                     sub = QuestionGroup((part,), (group.context + "\n" + "\n".join(group.parts[:i-1]))[-850:])
                     self.explain(ident, llm, sub, evidence)

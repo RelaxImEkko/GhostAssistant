@@ -50,7 +50,7 @@ class SessionChecks(unittest.TestCase):
                                 profile=Profile(spoken=("В команде было семь человек.",)))
         self.assertIn((ident, "question", question), self.events)
         generate.assert_not_called()
-        self.assertIn((ident, "piece", "Вы сказали — В команде было семь человек."), self.events)
+        self.assertIn((ident, "piece", "У нас в команде было семь человек."), self.events)
 
     def test_cancel_during_stream(self):
         def delayed(*_, **kwargs):
